@@ -22,7 +22,8 @@ export default function LoginPage() {
       setError("");
       const user = await login(form.email, form.password);
 
-      if (user.role === "admin") navigate("/admin");
+      if (user.must_change_password) navigate("/change-password");
+      else if (user.role === "admin" || user.role === "superadmin") navigate("/admin");
       else if (user.role === "cashier") navigate("/cashier");
       else navigate("/");
     } catch (err) {
@@ -55,6 +56,12 @@ export default function LoginPage() {
           required
           className="rounded border p-3"
         />
+
+        <div className="-mt-2 text-right text-sm">
+          <Link to="/forgot-password" className="text-red-700 underline">
+            Forgot password?
+          </Link>
+        </div>
 
         {error && <p className="text-red-600">{error}</p>}
 

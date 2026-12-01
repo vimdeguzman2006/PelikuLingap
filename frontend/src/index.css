@@ -1,12 +1,254 @@
+@import url("https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Playfair+Display:wght@600;700;800&display=swap");
 @import "tailwindcss";
 
-body {
-  margin: 0;
-  background-color: #f5f5f5;
-  color: #171717;
-  font-family: Arial, Helvetica, sans-serif;
+@theme {
+  --font-sans: "Inter", ui-sans-serif, system-ui, sans-serif;
+  --font-display: "Playfair Display", Georgia, "Times New Roman", serif;
 }
 
-button {
-  cursor: pointer;
+:root {
+  color-scheme: dark;
+  --bg: #09090b;
+  --surface: #15151a;
+  --surface-2: #1d1d24;
+  --surface-3: #292932;
+  --gold: #d4af37;
+  --gold-light: #f0d77a;
+  --ruby: #9b111e;
+  --teal: #14b8a6;
+  --plum: #7c3aed;
+  --ivory: #f5ecd7;
+  --line: rgba(212, 175, 55, 0.25);
 }
+
+@layer base {
+  *, ::after, ::before, ::backdrop, ::file-selector-button {
+    border-color: rgba(212, 175, 55, 0.25);
+  }
+  h1, h2, h3, h4 {
+    font-family: var(--font-display);
+    letter-spacing: 0.01em;
+  }
+  h1 {
+    background-image: linear-gradient(90deg, #f0d77a, #d4af37 50%, #f0d77a);
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+  }
+}
+
+/* ---------- Page background ---------- */
+/* Layers, top to bottom: vignette, stars, gold lattice, teal glow, plum glow, red spotlight */
+body {
+  margin: 0;
+  min-height: 100vh;
+  color: var(--ivory);
+  background-color: var(--bg);
+  background-image:
+    radial-gradient(ellipse at center, transparent 55%, rgba(0, 0, 0, 0.65) 100%),
+    radial-gradient(1.5px 1.5px at 40px 60px, rgba(255, 243, 176, 0.75), transparent 100%),
+    radial-gradient(1px 1px at 160px 120px, rgba(255, 255, 255, 0.55), transparent 100%),
+    radial-gradient(1.5px 1.5px at 300px 40px, rgba(240, 215, 122, 0.65), transparent 100%),
+    radial-gradient(1px 1px at 220px 250px, rgba(255, 255, 255, 0.45), transparent 100%),
+    repeating-linear-gradient(45deg, rgba(212, 175, 55, 0.14) 0 1px, transparent 1px 96px),
+    repeating-linear-gradient(-45deg, rgba(212, 175, 55, 0.14) 0 1px, transparent 1px 96px),
+    repeating-linear-gradient(45deg, rgba(212, 175, 55, 0.07) 0 1px, transparent 1px 24px),
+    repeating-linear-gradient(-45deg, rgba(212, 175, 55, 0.07) 0 1px, transparent 1px 24px),
+    radial-gradient(ellipse 60% 45% at 0% 100%, rgba(20, 184, 166, 0.26), transparent 70%),
+    radial-gradient(ellipse 60% 45% at 100% 100%, rgba(124, 58, 237, 0.26), transparent 70%),
+    radial-gradient(ellipse 85% 50% at 50% -8%, rgba(155, 17, 30, 0.55), transparent 70%);
+  background-size:
+    auto,
+    340px 300px, 340px 300px, 340px 300px, 340px 300px,
+    auto, auto, auto, auto,
+    auto, auto, auto;
+  background-attachment: fixed;
+}
+
+/* ---------- Marquee lights across the top (delete this block to remove them) ---------- */
+body::before,
+body::after {
+  content: "";
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 7px;
+  pointer-events: none;
+  z-index: 60;
+  background-image: radial-gradient(
+    circle 3.5px at 50% 50%,
+    #fff6c4 0%,
+    #f0d77a 40%,
+    rgba(240, 215, 122, 0) 100%
+  );
+  background-repeat: repeat-x;
+  background-size: 28px 7px;
+  filter: drop-shadow(0 0 3px rgba(240, 215, 122, 0.9));
+}
+body::before {
+  animation: bulbs-a 1.4s steps(1, end) infinite;
+}
+body::after {
+  background-position: 14px 0;
+  animation: bulbs-b 1.4s steps(1, end) infinite;
+}
+@keyframes bulbs-a {
+  0%, 49% { opacity: 1; }
+  50%, 100% { opacity: 0.25; }
+}
+@keyframes bulbs-b {
+  0%, 49% { opacity: 0.25; }
+  50%, 100% { opacity: 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+  body::before,
+  body::after {
+    animation: none;
+  }
+}
+
+::selection {
+  background: var(--ruby);
+  color: #fff;
+}
+
+* {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(212, 175, 55, 0.45) transparent;
+}
+
+/* ---------- Form fields ---------- */
+input:not([type="checkbox"]):not([type="radio"]),
+select,
+textarea {
+  background-color: var(--surface-2);
+  color: var(--ivory);
+  border-color: rgba(212, 175, 55, 0.3);
+}
+input:not([type="checkbox"]):not([type="radio"]):disabled,
+select:disabled,
+textarea:disabled {
+  background-color: var(--surface-3);
+  opacity: 0.6;
+}
+input::placeholder,
+textarea::placeholder {
+  color: #8a857c;
+}
+input:focus,
+select:focus,
+textarea:focus {
+  outline: 2px solid var(--gold);
+  outline-offset: 1px;
+  box-shadow: 0 0 0 4px rgba(212, 175, 55, 0.16);
+}
+select option {
+  background-color: var(--surface-2);
+  color: var(--ivory);
+}
+
+/* ---------- Top bar and sidebar: dark glass with a gold line ---------- */
+header.bg-neutral-950 {
+  background-color: rgba(8, 8, 10, 0.8);
+  backdrop-filter: blur(10px);
+  border-bottom: 1px solid rgba(212, 175, 55, 0.35);
+}
+aside.bg-neutral-950 {
+  background-color: rgba(8, 8, 10, 0.8);
+  backdrop-filter: blur(10px);
+  border-right: 1px solid rgba(212, 175, 55, 0.35);
+}
+header a.text-2xl.text-amber-400 {
+  font-family: var(--font-display);
+  text-shadow: 0 0 18px rgba(212, 175, 55, 0.45);
+}
+
+/* ---------- Surfaces: white boxes become dark cards ---------- */
+.bg-white { background-color: var(--surface); }
+.bg-white.rounded-lg,
+.bg-white.rounded-xl {
+  background-image: linear-gradient(180deg, rgba(212, 175, 55, 0.07), transparent 45%);
+  box-shadow: 0 0 0 1px var(--line), 0 14px 34px rgba(0, 0, 0, 0.5);
+}
+a.bg-white.rounded-lg,
+a.bg-white.rounded-xl {
+  transition: transform 0.2s ease, box-shadow 0.2s ease;
+}
+a.bg-white.rounded-lg:hover,
+a.bg-white.rounded-xl:hover {
+  transform: translateY(-4px);
+  box-shadow:
+    0 0 0 1px rgba(212, 175, 55, 0.65),
+    0 0 28px rgba(212, 175, 55, 0.25),
+    0 18px 40px rgba(0, 0, 0, 0.6);
+}
+.bg-gray-50 { background-color: var(--surface-2); }
+.bg-gray-100,
+.bg-gray-200 { background-color: var(--surface-3); }
+.bg-neutral-100 { background-color: transparent; }
+
+.hover\:bg-gray-100:hover { background-color: var(--surface-3); }
+.hover\:bg-gray-300:hover { background-color: #34343f; }
+.hover\:bg-red-50:hover { background-color: rgba(239, 68, 68, 0.12); }
+
+/* ---------- Text ---------- */
+.text-gray-300 { color: #d6d0c4; }
+.text-gray-400 { color: #928c82; }
+.text-gray-500 { color: #a8a29e; }
+.text-gray-600 { color: #b8b2a7; }
+.text-gray-700 { color: #d6cfc0; }
+.text-gray-800,
+.text-gray-900 { color: var(--ivory); }
+.text-neutral-500 { color: #a8a29e; }
+.text-red-600 { color: #f87171; }
+.text-red-700 { color: #f0757a; }
+.text-red-800 { color: #fca5a5; }
+.text-green-700 { color: #4ade80; }
+.text-green-800 { color: #86efac; }
+.text-blue-700 { color: #5eead4; }
+.text-blue-800 { color: #5eead4; }
+.text-amber-700 { color: #f3c64d; }
+.text-amber-800 { color: var(--gold-light); }
+.text-yellow-600 { color: #facc15; }
+.text-yellow-800 { color: #fde047; }
+
+/* ---------- Badges and alert boxes ---------- */
+.bg-green-100 { background-color: rgba(34, 197, 94, 0.16); }
+.bg-red-100 { background-color: rgba(239, 68, 68, 0.16); }
+.bg-amber-100 { background-color: rgba(212, 175, 55, 0.18); }
+.bg-blue-100 { background-color: rgba(20, 184, 166, 0.18); }
+.bg-yellow-100 { background-color: rgba(234, 179, 8, 0.16); }
+.bg-red-50 { background-color: rgba(239, 68, 68, 0.1); }
+.bg-yellow-50 { background-color: rgba(234, 179, 8, 0.1); }
+
+/* ---------- Buttons ---------- */
+.bg-red-700 {
+  background-color: var(--ruby);
+  background-image: linear-gradient(180deg, #b3202f, #8a0f1b);
+}
+.hover\:bg-red-800:hover { background-color: #b3202f; }
+.bg-amber-500 { background-color: #a8841a; }
+.hover\:bg-amber-600:hover { background-color: #8f7015; }
+.bg-blue-700 { background-color: #0f766e; }
+.hover\:bg-blue-800:hover { background-color: #115e59; }
+
+/* ---------- Tables ---------- */
+thead.bg-neutral-950 th {
+  border-bottom: 2px solid rgba(212, 175, 55, 0.55);
+}
+tbody tr:hover {
+  background-color: rgba(212, 175, 55, 0.06);
+}
+
+/* ---------- Charts ---------- */
+.recharts-cartesian-axis-tick-value { fill: #a8a29e; }
+.recharts-cartesian-axis-line,
+.recharts-cartesian-axis-tick-line { stroke: rgba(255, 255, 255, 0.2); }
+.recharts-cartesian-grid line { stroke: rgba(255, 255, 255, 0.08); }
+.recharts-legend-item-text { color: #d6cfc0 !important; }
+.recharts-default-tooltip {
+  background-color: #1d1d24 !important;
+  border-color: rgba(212, 175, 55, 0.35) !important;
+}
+.recharts-tooltip-label { color: var(--ivory) !important; }

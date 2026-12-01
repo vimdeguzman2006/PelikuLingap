@@ -1,8 +1,9 @@
+
 const express = require("express");
 const router = express.Router();
 const db = require("../config/db");
-const { requireLogin, requireRole } = require("../middleware/auth");
 const { LOW_STOCK, MODERATE_STOCK } = require("../utils/stockLevels");
+const { requireLogin, requireRole } = require("../middleware/auth");
 
 router.use(requireLogin, requireRole("admin"));
 
@@ -12,32 +13,112 @@ async function one(sql, params = []) {
   return rows[0];
 }
 
-// The last 7 days as "YYYY-MM-DD" text, oldest first
-function lastSevenDays() {
-  const days = [];
-  for (let i = 6; i >= 0; i--) {
-    const d = new Date();
-    d.setDate(d.getDate() - i);
-    const month = String(d.getMonth() + 1).padStart(2, "0");
-    const day = String(d.getDate()).padStart(2, "0");
-    days.push(`${d.getFullYear()}-${month}-${day}`);
-  }
-  return days;
+// Dashboard timeframes: rolling days back from today. null means all time.
+const PERIODS = { "7": 7, "30": 30, "90": 90, "365": 365, all: null };
+
+function pad(n) {
+  return String(n).padStart(2, "0");
+}
+function dayText(date) {
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+}
+function monthKey(date) {
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}`;
+}
+function daysAgo(n) {
+  const d = new Date();
+  d.setDate(d.getDate() - n);
+  return d;
+}
+function monthsAgo(n) {
+  const d = new Date();
+  d.setDate(1);
+  d.setMonth(d.getMonth() - n);
+  return d;
 }
 
-// GET: Everything the dashboard needs in one request
+// Decides how the sales chart is grouped, and lists every group (even empty ones).
+// bucketSql is how MySQL groups the rows. Each point has the key MySQL returns (sqlKey)
+// and the key the page shows (key).
+function chartPlan(period, firstMonth) {
+  if (period === "7" || period === "30") {
+    const days = Number(period);
+    const points = [];
+    for (let i = days - 1; i >= 0; i--) {
+      const key = dayText(daysAgo(i));
+      points.push({ sqlKey: key, key });
+    }
+    return { granularity: "day", bucketSql: "DATE_FORMAT(created_at, '%Y-%m-%d')", points };
+  }
+
+  if (period === "90") {
+    // 13 windows of 7 days. Window 0 is the newest.
+    const points = [];
+    for (let i = 12; i >= 0; i--) {
+      const startAgo = Math.min(i * 7 + 6, 89);
+      points.push({ sqlKey: String(i), key: dayText(daysAgo(startAgo)) });
+    }
+    return {
+      granularity: "week",
+      bucketSql: "DATEDIFF(CURDATE(), DATE(created_at)) DIV 7",
+      points
+    };
+  }
+
+  // 365 days and all time: one point per month
+  let cursor;
+  if (period === "365") {
+    cursor = monthsAgo(11);
+  } else {
+    const [fy, fm] = firstMonth.split("-").map(Number);
+    cursor = new Date(fy, fm - 1, 1);
+  }
+  const current = monthKey(new Date());
+  const keys = [];
+  while (monthKey(cursor) <= current) {
+    keys.push(monthKey(cursor));
+    cursor.setMonth(cursor.getMonth() + 1);
+  }
+  const points = keys.slice(-60).map((key) => ({ sqlKey: key, key }));
+  return { granularity: "month", bucketSql: "DATE_FORMAT(created_at, '%Y-%m')", points };
+}
+
+// GET: Everything the dashboard needs in one request (optional ?period=7|30|90|365|all)
 router.get("/dashboard", async (req, res) => {
   try {
+    const period = Object.prototype.hasOwnProperty.call(PERIODS, req.query.period)
+      ? req.query.period
+      : "all";
+    const days = PERIODS[period];
+
+    // The extra condition for the chosen period. Today counts as day 1.
+    const since = (column) =>
+      days ? ` AND ${column} >= DATE_SUB(CURDATE(), INTERVAL ? DAY)` : "";
+    const sinceParams = days ? [days - 1] : [];
+
     // Cards
     const tickets = await one(
       `SELECT COALESCE(SUM(total_amount), 0) AS ticket_revenue,
               COUNT(*) AS reservations
-       FROM reservations WHERE status = 'Booked'`
+       FROM reservations
+       WHERE status = 'Booked'${since("created_at")}`,
+      sinceParams
     );
-    const seatsSold = await one("SELECT COUNT(*) AS tickets_sold FROM reservation_seats");
+    const seatsSold = await one(
+      `SELECT COUNT(rs.id) AS tickets_sold
+       FROM reservation_seats rs
+       JOIN reservations r ON r.id = rs.reservation_id
+       WHERE r.status = 'Booked'${since("r.created_at")}`,
+      sinceParams
+    );
     const concessions = await one(
-      "SELECT COALESCE(SUM(total_amount), 0) AS concession_revenue FROM sales WHERE status = 'Completed'"
+      `SELECT COALESCE(SUM(total_amount), 0) AS concession_revenue
+       FROM sales
+       WHERE status = 'Completed'${since("created_at")}`,
+      sinceParams
     );
+
+    // Stock levels are always live
     const stock = await one(
       `SELECT SUM(stock <= ?) AS low_count,
               SUM(stock > ? AND stock <= ?) AS moderate_count
@@ -45,7 +126,7 @@ router.get("/dashboard", async (req, res) => {
       [LOW_STOCK, LOW_STOCK, MODERATE_STOCK]
     );
 
-    // Today's showtimes with their seats taken
+    // Today's showtimes are always live
     const [todayShowtimes] = await db.query(
       `SELECT st.id, f.title, h.name AS hall_name, st.show_time,
               (h.total_rows * h.seats_per_row) AS capacity,
@@ -61,47 +142,66 @@ router.get("/dashboard", async (req, res) => {
     const capacityToday = todayShowtimes.reduce((sum, s) => sum + Number(s.capacity), 0);
     const takenToday = todayShowtimes.reduce((sum, s) => sum + Number(s.seats_taken), 0);
 
-    // Chart: top films by tickets sold
-    const [topFilms] = await db.query(
-      `SELECT f.title,
+    // Revenue by film, for the chosen period (by booking date)
+    const [filmRows] = await db.query(
+      `SELECT f.id, f.title, f.genre,
               COUNT(rs.id) AS tickets_sold,
-              COALESCE(SUM(CASE WHEN rs.id IS NOT NULL THEN st.price ELSE 0 END), 0) AS revenue
-       FROM films f
-       JOIN showtimes st ON st.film_id = f.id
-       LEFT JOIN reservation_seats rs ON rs.showtime_id = st.id
+              COALESCE(SUM(r.total_amount / rc.seat_count), 0) AS revenue
+       FROM reservation_seats rs
+       JOIN reservations r ON r.id = rs.reservation_id
+       JOIN (SELECT reservation_id, COUNT(*) AS seat_count
+             FROM reservation_seats GROUP BY reservation_id) rc ON rc.reservation_id = r.id
+       JOIN showtimes st ON st.id = rs.showtime_id
+       JOIN films f ON f.id = st.film_id
+       WHERE r.status = 'Booked'${since("r.created_at")}
        GROUP BY f.id
-       ORDER BY tickets_sold DESC, f.title
-       LIMIT 5`
+       ORDER BY revenue DESC, f.title`,
+      sinceParams
     );
+    const revenueByFilm = filmRows.slice(0, 10);
+    const topFilms = [...filmRows]
+      .sort((a, b) => b.tickets_sold - a.tickets_sold || a.title.localeCompare(b.title))
+      .slice(0, 5);
 
-    // Chart: sales for the last 7 days (tickets and snack bar)
-    const [ticketDays] = await db.query(
-      `SELECT DATE(created_at) AS day, SUM(total_amount) AS total
-       FROM reservations
-       WHERE status = 'Booked' AND created_at >= DATE_SUB(CURDATE(), INTERVAL 6 DAY)
-       GROUP BY DATE(created_at)`
-    );
-    const [concessionDays] = await db.query(
-      `SELECT DATE(created_at) AS day, SUM(total_amount) AS total
-       FROM sales
-       WHERE status = 'Completed' AND created_at >= DATE_SUB(CURDATE(), INTERVAL 6 DAY)
-       GROUP BY DATE(created_at)`
-    );
-    const ticketByDay = {};
-    ticketDays.forEach((d) => { ticketByDay[d.day] = Number(d.total); });
-    const concessionByDay = {};
-    concessionDays.forEach((d) => { concessionByDay[d.day] = Number(d.total); });
+    // Sales chart, grouped to suit the period
+    let firstMonth = monthKey(new Date());
+    if (period === "all") {
+      const first = await one(
+        `SELECT DATE_FORMAT(LEAST(
+                  COALESCE((SELECT MIN(created_at) FROM reservations WHERE status = 'Booked'), NOW()),
+                  COALESCE((SELECT MIN(created_at) FROM sales WHERE status = 'Completed'), NOW())
+                ), '%Y-%m') AS first_month`
+      );
+      firstMonth = first.first_month;
+    }
+    const plan = chartPlan(period, firstMonth);
 
-    // Every one of the 7 days appears, even with no sales (as 0)
-    const salesByDay = lastSevenDays().map((day) => ({
-      day,
-      tickets: ticketByDay[day] || 0,
-      concessions: concessionByDay[day] || 0
+    async function series(table, okStatus) {
+      const [rows] = await db.query(
+        `SELECT ${plan.bucketSql} AS bucket, SUM(total_amount) AS total
+         FROM ${table}
+         WHERE status = ?${since("created_at")}
+         GROUP BY bucket`,
+        [okStatus, ...sinceParams]
+      );
+      const byBucket = {};
+      rows.forEach((row) => {
+        byBucket[String(row.bucket)] = Number(row.total);
+      });
+      return byBucket;
+    }
+    const ticketSeries = await series("reservations", "Booked");
+    const concessionSeries = await series("sales", "Completed");
+
+    const points = plan.points.map((p) => ({
+      key: p.key,
+      tickets: ticketSeries[p.sqlKey] || 0,
+      concessions: concessionSeries[p.sqlKey] || 0
     }));
 
-    // Table: recent bookings
+    // Latest bookings are always live
     const [recentBookings] = await db.query(
-      `SELECT r.id, COALESCE(u.full_name, r.customer_name) AS customer_name,
+      `SELECT r.id, r.reference_code, COALESCE(u.full_name, r.customer_name) AS customer_name,
               f.title, r.channel, r.total_amount, r.created_at
        FROM reservations r
        JOIN showtimes st ON st.id = r.showtime_id
@@ -112,7 +212,7 @@ router.get("/dashboard", async (req, res) => {
        LIMIT 5`
     );
 
-    // Table: items that need restocking (Out, Low, Moderate)
+    // Items that need restocking are always live
     const [stockAlerts] = await db.query(
       `SELECT name, category, stock,
               CASE WHEN stock = 0 THEN 'Out'
@@ -126,6 +226,7 @@ router.get("/dashboard", async (req, res) => {
     );
 
     res.json({
+      period,
       cards: {
         ticket_revenue: Number(tickets.ticket_revenue),
         concession_revenue: Number(concessions.concession_revenue),
@@ -141,7 +242,8 @@ router.get("/dashboard", async (req, res) => {
       },
       today_showtimes: todayShowtimes,
       top_films: topFilms,
-      sales_by_day: salesByDay,
+      revenue_by_film: revenueByFilm,
+      chart: { granularity: plan.granularity, points },
       recent_bookings: recentBookings,
       stock_alerts: stockAlerts
     });
@@ -171,10 +273,14 @@ router.get("/films-revenue", async (req, res) => {
       `SELECT f.id, f.title, f.genre,
               COUNT(DISTINCT st.id) AS showtimes,
               COUNT(rs.id) AS tickets_sold,
-              COALESCE(SUM(CASE WHEN rs.id IS NOT NULL THEN st.price ELSE 0 END), 0) AS revenue
+              COALESCE(SUM(CASE WHEN rs.id IS NOT NULL
+                                THEN r.total_amount / rc.seat_count ELSE 0 END), 0) AS revenue
        FROM films f
        LEFT JOIN showtimes st ON st.film_id = f.id ${dateSql}
        LEFT JOIN reservation_seats rs ON rs.showtime_id = st.id
+       LEFT JOIN reservations r ON r.id = rs.reservation_id
+       LEFT JOIN (SELECT reservation_id, COUNT(*) AS seat_count
+                  FROM reservation_seats GROUP BY reservation_id) rc ON rc.reservation_id = r.id
        GROUP BY f.id
        ORDER BY revenue DESC, f.title`,
       params
@@ -231,6 +337,7 @@ router.get("/channels", async (req, res) => {
        GROUP BY r.channel`
     );
 
+    // Cancelled snack sales don't count
     const [cashiers] = await db.query(
       `SELECT u.full_name AS cashier_name,
               COUNT(DISTINCT r.id) AS ticket_orders,
@@ -252,7 +359,7 @@ router.get("/channels", async (req, res) => {
   }
 });
 
-// GET: Concession sales per item (optional ?from= &to=)
+// GET: Concession sales per item (optional ?from= &to=). Cancelled sales don't count.
 router.get("/concessions", async (req, res) => {
   try {
     const { from, to } = req.query;

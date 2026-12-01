@@ -12,7 +12,8 @@ router.get("/", async (req, res) => {
     const { date, film_id, hall_id } = req.query;
     let sql = `
       SELECT st.id, st.film_id, st.hall_id, st.show_date, st.show_time, st.price,
-             f.title, f.poster_url, f.duration_minutes,
+             st.promo_label, st.regular_price,
+             f.title, f.poster_url, f.duration_minutes, f.rating,
              h.name AS hall_name,
              (h.total_rows * h.seats_per_row) AS capacity,
              (SELECT COUNT(*) FROM reservation_seats rs
@@ -76,6 +77,7 @@ router.get("/:id", async (req, res) => {
   try {
     const [rows] = await db.query(
       `SELECT st.id, st.film_id, st.hall_id, st.show_date, st.show_time, st.price,
+              st.promo_label, st.regular_price,
               f.title, f.rating, f.duration_minutes,
               h.name AS hall_name
        FROM showtimes st
@@ -114,6 +116,26 @@ function isValidShowtime(body) {
   );
 }
 
+// Reads the optional promo fields. Both are needed together, and the regular price must be higher.
+function readPromoFields(body, price) {
+  const label = typeof body.promo_label === "string" ? body.promo_label.trim() : "";
+  const hasRegular =
+    body.regular_price !== undefined && body.regular_price !== null && body.regular_price !== "";
+
+  if (!label && !hasRegular) return { label: null, regular: null };
+  if (!label || !hasRegular) {
+    return { error: "A promo showtime needs both a label and a regular price." };
+  }
+  if (label.length > 40) {
+    return { error: "The promo label can be up to 40 characters." };
+  }
+  const regular = Number(body.regular_price);
+  if (!Number.isFinite(regular) || regular <= price) {
+    return { error: "The regular price must be higher than the ticket price." };
+  }
+  return { label, regular };
+}
+
 // "2026-11-20 21:07:00" -> "9:07 PM"
 function to12Hour(dateTime) {
   const [hourText, minuteText] = dateTime.split(" ")[1].split(":");
@@ -128,9 +150,14 @@ function withSeconds(time) {
 
 async function loadFilm(filmId) {
   const [rows] = await db.query(
-    "SELECT id, status, duration_minutes FROM films WHERE id = ?",
+    "SELECT id, title, status, duration_minutes FROM films WHERE id = ?",
     [filmId]
   );
+  return rows[0];
+}
+
+async function loadHall(hallId) {
+  const [rows] = await db.query("SELECT id, name FROM halls WHERE id = ?", [hallId]);
   return rows[0];
 }
 
@@ -226,12 +253,21 @@ router.post("/", async (req, res) => {
     const showTime = withSeconds(req.body.show_time);
     const price = Number(req.body.price);
 
+    const promoFields = readPromoFields(req.body, price);
+    if (promoFields.error) {
+      return res.status(400).json({ message: promoFields.error });
+    }
+
     const film = await loadFilm(filmId);
     if (!film) {
       return res.status(404).json({ message: "Film not found." });
     }
     if (film.status !== "Now Showing") {
       return res.status(400).json({ message: "Only films that are Now Showing can be scheduled." });
+    }
+    const hall = await loadHall(hallId);
+    if (!hall) {
+      return res.status(404).json({ message: "Cinema hall not found." });
     }
 
     const problem = await checkSlot({
@@ -245,9 +281,17 @@ router.post("/", async (req, res) => {
 
     const id = await nextId("showtimes");
     await db.query(
-      `INSERT INTO showtimes (id, film_id, hall_id, show_date, show_time, price)
-       VALUES (?, ?, ?, ?, ?, ?)`,
-      [id, filmId, hallId, showDate, showTime, price]
+      `INSERT INTO showtimes
+         (id, film_id, hall_id, show_date, show_time, price, promo_label, regular_price)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      [id, filmId, hallId, showDate, showTime, price, promoFields.label, promoFields.regular]
+    );
+
+    await logActivity(
+      req.user.id,
+      "ADD_SHOWTIME",
+      `Showtime #${id}: ${film.title} in ${hall.name} on ${showDate} at ${showTime.slice(0, 5)}, price ${price}` +
+        (promoFields.label ? `, promo ${promoFields.label}` : "")
     );
     res.status(201).json({ message: "Showtime saved successfully", id });
   } catch (error) {
@@ -274,12 +318,20 @@ router.put("/:id", async (req, res) => {
     const showTime = withSeconds(req.body.show_time);
     const price = Number(req.body.price);
 
+    const promoFields = readPromoFields(req.body, price);
+    if (promoFields.error) {
+      return res.status(400).json({ message: promoFields.error });
+    }
+
     const [rows] = await db.query(
-      `SELECT st.film_id, st.show_date, st.show_time,
+      `SELECT st.film_id, st.hall_id, st.show_date, st.show_time, st.price,
+              st.promo_label, st.regular_price,
+              f.title AS film_title, h.name AS hall_name,
               (DATE_ADD(TIMESTAMP(st.show_date, st.show_time),
                         INTERVAL f.duration_minutes MINUTE) <= NOW()) AS has_ended
        FROM showtimes st
        JOIN films f ON f.id = st.film_id
+       JOIN halls h ON h.id = st.hall_id
        WHERE st.id = ?`,
       [id]
     );
@@ -307,6 +359,10 @@ router.put("/:id", async (req, res) => {
     if (filmId !== current.film_id && film.status !== "Now Showing") {
       return res.status(400).json({ message: "Only films that are Now Showing can be scheduled." });
     }
+    const hall = await loadHall(hallId);
+    if (!hall) {
+      return res.status(404).json({ message: "Cinema hall not found." });
+    }
 
     const slotChanged = showDate !== current.show_date || showTime !== current.show_time;
     const problem = await checkSlot({
@@ -321,10 +377,37 @@ router.put("/:id", async (req, res) => {
 
     await db.query(
       `UPDATE showtimes
-       SET film_id = ?, hall_id = ?, show_date = ?, show_time = ?, price = ?
+       SET film_id = ?, hall_id = ?, show_date = ?, show_time = ?, price = ?,
+           promo_label = ?, regular_price = ?
        WHERE id = ?`,
-      [filmId, hallId, showDate, showTime, price, id]
+      [filmId, hallId, showDate, showTime, price, promoFields.label, promoFields.regular, id]
     );
+
+    // Log only what actually changed
+    const changes = [];
+    if (filmId !== current.film_id) changes.push(`film: ${current.film_title} to ${film.title}`);
+    if (hallId !== current.hall_id) changes.push(`hall: ${current.hall_name} to ${hall.name}`);
+    if (showDate !== current.show_date) changes.push(`date: ${current.show_date} to ${showDate}`);
+    if (showTime !== current.show_time) {
+      changes.push(`time: ${current.show_time.slice(0, 5)} to ${showTime.slice(0, 5)}`);
+    }
+    if (price !== Number(current.price)) changes.push(`price: ${Number(current.price)} to ${price}`);
+    if (promoFields.label !== current.promo_label) {
+      changes.push(`promo: ${current.promo_label || "none"} to ${promoFields.label || "none"}`);
+    }
+    const oldRegular = current.regular_price === null ? null : Number(current.regular_price);
+    if (promoFields.regular !== oldRegular) {
+      changes.push(`regular price: ${oldRegular ?? "none"} to ${promoFields.regular ?? "none"}`);
+    }
+
+    if (changes.length > 0) {
+      await logActivity(
+        req.user.id,
+        "EDIT_SHOWTIME",
+        `Showtime #${id} ${current.film_title}. ${changes.join(", ")}`
+      );
+    }
+
     res.json({ message: "Showtime updated successfully" });
   } catch (error) {
     if (error.code === "ER_DUP_ENTRY") {

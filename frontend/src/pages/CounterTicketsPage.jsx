@@ -2,9 +2,14 @@ import { useEffect, useState } from "react";
 import api from "../services/api";
 import SeatPicker from "../components/SeatPicker";
 import CashierNav from "../components/CashierNav";
+import { RATING_MIN_AGE } from "../utils/rules";
 import { formatTime, formatPeso, todayString } from "../utils/format";
 
 const MAX_SEATS = 4;
+
+function money(value) {
+  return Math.round(value * 100) / 100;
+}
 
 export default function CounterTicketsPage() {
   const [date, setDate] = useState(todayString());
@@ -13,6 +18,9 @@ export default function CounterTicketsPage() {
   const [seats, setSeats] = useState([]);
   const [selected, setSelected] = useState([]);
   const [customerName, setCustomerName] = useState("");
+  const [discounts, setDiscounts] = useState([]);
+  const [discountKind, setDiscountKind] = useState("");
+  const [idChecked, setIdChecked] = useState(false);
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
@@ -39,6 +47,19 @@ export default function CounterTicketsPage() {
     }
   }
 
+  // The counter discounts (senior, PWD, student) and their percentages
+  useEffect(() => {
+    async function loadDiscounts() {
+      try {
+        const response = await api.get("/promos/public");
+        setDiscounts(response.data.discounts);
+      } catch (err) {
+        console.error("Failed to load discounts:", err);
+      }
+    }
+    loadDiscounts();
+  }, []);
+
   // Reload the list whenever the date changes
   useEffect(() => {
     setShowtime(null);
@@ -50,6 +71,8 @@ export default function CounterTicketsPage() {
   async function handlePickShowtime(s) {
     setShowtime(s);
     setSelected([]);
+    setDiscountKind("");
+    setIdChecked(false);
     setError("");
     setMessage("");
     await loadSeats(s.id);
@@ -77,14 +100,21 @@ export default function CounterTicketsPage() {
       const response = await api.post("/reservations", {
         showtime_id: showtime.id,
         seat_ids: selected,
-        customer_name: customerName.trim() || "Walk-in"
+        customer_name: customerName.trim() || "Walk-in",
+        id_checked: idChecked,
+        discount_kind: discountKind || undefined
       });
 
+      const saved = Number(response.data.discount_amount) > 0
+        ? ` ${response.data.promo_label}, saved ${formatPeso(response.data.discount_amount)}.`
+        : "";
       setMessage(
-        `Sold! Reservation #${response.data.id}, collect ${formatPeso(response.data.total_amount)}.`
+        `Sold! Reference ${response.data.reference_code}, collect ${formatPeso(response.data.total_amount)} in cash.${saved}`
       );
       setSelected([]);
       setCustomerName("");
+      setDiscountKind("");
+      setIdChecked(false);
       await loadSeats(showtime.id);
       await loadShowtimes();
     } catch (err) {
@@ -124,7 +154,17 @@ export default function CounterTicketsPage() {
     .map((seat) => `${seat.row_label}${seat.seat_number}`)
     .join(", ");
 
-  const total = showtime ? Number(showtime.price) * selected.length : 0;
+  const isPromoShowtime = Boolean(showtime?.promo_label);
+  const chosenDiscount = discounts.find((d) => d.kind === discountKind);
+  const subtotal = showtime ? Number(showtime.price) * selected.length : 0;
+  const discountAmount = chosenDiscount
+    ? money((subtotal * Number(chosenDiscount.percent)) / 100)
+    : 0;
+  const total = money(subtotal - discountAmount);
+
+  // R-16 and R-18 films, and every discount, need the cashier to check the customer's ID
+  const ratingNeedsId = showtime && (RATING_MIN_AGE[showtime.rating] ?? 0) >= 16;
+  const needsId = ratingNeedsId || Boolean(discountKind);
 
   return (
     <div>
@@ -165,10 +205,28 @@ export default function CounterTicketsPage() {
                         : "hover:border-red-700"
                     } ${unavailable ? "cursor-not-allowed bg-gray-100 text-gray-400" : ""}`}
                   >
-                    <p className="font-semibold">{s.title}</p>
-                    <p>
-                      {formatTime(s.show_time)} • {s.hall_name} • {formatPeso(s.price)}
+                    <p className="font-semibold">
+                      {s.title}
+                      {s.rating && (
+                        <span className="ml-2 text-xs font-normal text-gray-500">
+                          ({s.rating})
+                        </span>
+                      )}
                     </p>
+                    <p>
+                      {formatTime(s.show_time)} • {s.hall_name} •{" "}
+                      {s.regular_price && (
+                        <span className="mr-1 text-gray-400 line-through">
+                          {formatPeso(s.regular_price)}
+                        </span>
+                      )}
+                      {formatPeso(s.price)}
+                    </p>
+                    {s.promo_label && (
+                      <p className="mt-1 inline-block rounded bg-amber-100 px-1 text-xs text-amber-800">
+                        {s.promo_label}
+                      </p>
+                    )}
                     <p className="text-xs">
                       {hasStarted(s)
                         ? "Already started"
@@ -208,7 +266,6 @@ export default function CounterTicketsPage() {
                   <p className="text-gray-700">
                     {selected.length === 0 ? "No seats selected yet." : selectedLabels}
                   </p>
-                  <p className="mt-2 text-xl font-bold">Total: {formatPeso(total)}</p>
 
                   <input
                     value={customerName}
@@ -217,12 +274,71 @@ export default function CounterTicketsPage() {
                     className="mt-4 w-full rounded border p-3"
                   />
 
+                  {/* Discount menu */}
+                  <div className="mt-4">
+                    <label className="mb-1 block text-sm font-medium">Discount</label>
+                    <select
+                      value={discountKind}
+                      onChange={(e) => {
+                        setDiscountKind(e.target.value);
+                        setIdChecked(false);
+                      }}
+                      disabled={isPromoShowtime}
+                      className="w-full rounded border p-3 disabled:opacity-60"
+                    >
+                      <option value="">No discount</option>
+                      {discounts.map((d) => (
+                        <option key={d.kind} value={d.kind}>
+                          {d.name} ({Number(d.percent)}% off)
+                        </option>
+                      ))}
+                    </select>
+                    {isPromoShowtime && (
+                      <p className="mt-1 text-xs text-gray-500">
+                        Promo priced showtimes can't be combined with another discount.
+                      </p>
+                    )}
+                  </div>
+
+                  {needsId && (
+                    <label className="mt-4 flex items-start gap-2 rounded border border-amber-400 p-3 text-sm">
+                      <input
+                        type="checkbox"
+                        checked={idChecked}
+                        onChange={(e) => setIdChecked(e.target.checked)}
+                        className="mt-1"
+                      />
+                      <span>
+                        {ratingNeedsId && `This film is rated ${showtime.rating}. `}
+                        {discountKind && `A discount was chosen. `}
+                        I checked the customer's valid ID.
+                      </span>
+                    </label>
+                  )}
+
+                  <div className="mt-4 space-y-1 border-t pt-3">
+                    <p className="flex justify-between text-gray-700">
+                      <span>Subtotal</span>
+                      <span>{formatPeso(subtotal)}</span>
+                    </p>
+                    {discountAmount > 0 && (
+                      <p className="flex justify-between text-green-700">
+                        <span>{chosenDiscount.name} discount</span>
+                        <span>-{formatPeso(discountAmount)}</span>
+                      </p>
+                    )}
+                    <p className="flex justify-between text-xl font-bold">
+                      <span>Total</span>
+                      <span>{formatPeso(total)}</span>
+                    </p>
+                  </div>
+
                   {error && <p className="mt-3 text-red-600">{error}</p>}
                   {message && <p className="mt-3 text-green-700">{message}</p>}
 
                   <button
                     onClick={handleConfirm}
-                    disabled={selected.length === 0 || saving}
+                    disabled={selected.length === 0 || saving || (needsId && !idChecked)}
                     className="mt-4 rounded bg-red-700 px-5 py-3 text-white hover:bg-red-800 disabled:opacity-50"
                   >
                     {saving ? "Processing..." : "Confirm Sale"}

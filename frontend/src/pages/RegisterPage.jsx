@@ -1,31 +1,46 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
 import api from "../services/api";
+import PasswordChecklist from "../components/PasswordChecklist";
+import { MAX_PASSWORD, passwordProblem } from "../utils/passwordRules";
+import { todayString } from "../utils/format";
+
+const emptyForm = { full_name: "", email: "", password: "", birth_date: "", phone: "" };
 
 export default function RegisterPage() {
-  const [form, setForm] = useState({ full_name: "", email: "", password: "" });
+  const [form, setForm] = useState(emptyForm);
   const [agreed, setAgreed] = useState(false);
+  const [show, setShow] = useState(false);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
 
   function handleChange(event) {
     const { name, value } = event.target;
-    setForm((previous) => ({ ...previous, [name]: value }));
+    // Phone numbers: digits only
+    const cleaned = name === "phone" ? value.replace(/\D/g, "") : value;
+    setForm((previous) => ({ ...previous, [name]: cleaned }));
   }
 
   async function handleSubmit(event) {
     event.preventDefault();
+    setError("");
+    setMessage("");
+
+    const problem = passwordProblem(form.password);
+    if (problem) {
+      setError(problem);
+      return;
+    }
+
     try {
       setLoading(true);
-      setError("");
-      setMessage("");
       const response = await api.post("/auth/register", {
         ...form,
         accepted_terms: agreed
       });
       setMessage(response.data.message);
-      setForm({ full_name: "", email: "", password: "" });
+      setForm(emptyForm);
       setAgreed(false);
     } catch (err) {
       setError(err.response?.data?.message || "Unable to register.");
@@ -56,13 +71,48 @@ export default function RegisterPage() {
           required
           className="rounded border p-3"
         />
+
         <input
           name="password"
-          type="password"
+          type={show ? "text" : "password"}
           value={form.password}
           onChange={handleChange}
-          placeholder="Password (at least 6 characters)"
+          placeholder="Password"
+          maxLength={MAX_PASSWORD}
           required
+          autoComplete="new-password"
+          className="rounded border p-3"
+        />
+        <PasswordChecklist password={form.password} />
+        <label className="-mt-2 flex items-center gap-2 text-sm text-gray-600">
+          <input type="checkbox" checked={show} onChange={(e) => setShow(e.target.checked)} />
+          Show password
+        </label>
+
+        <label className="text-sm text-gray-600">
+          <span className="mb-1 block">Birthdate</span>
+          <input
+            name="birth_date"
+            type="date"
+            value={form.birth_date}
+            onChange={handleChange}
+            max={todayString()}
+            required
+            className="w-full rounded border p-3"
+          />
+        </label>
+        <p className="-mt-2 text-xs text-gray-500">
+          Used to apply film age ratings to your bookings. You must be at least 13.
+          Valid ID is still checked at the cinema entrance.
+        </p>
+
+        <input
+          name="phone"
+          value={form.phone}
+          onChange={handleChange}
+          placeholder="Phone number (optional), like 09171234567"
+          inputMode="numeric"
+          maxLength={11}
           className="rounded border p-3"
         />
 

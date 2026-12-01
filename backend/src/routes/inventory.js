@@ -4,10 +4,10 @@ const db = require("../config/db");
 const nextId = require("../utils/nextId");
 const logActivity = require("../utils/logActivity");
 const { LOW_STOCK, MODERATE_STOCK } = require("../utils/stockLevels");
-const { requireLogin, requireRole } = require("../middleware/auth");
+const { requireLogin, requireRole, requireStation } = require("../middleware/auth");
 
 // Admin and cashier can view. Only admin can change things (see below).
-router.use(requireLogin, requireRole("admin", "cashier"));
+router.use(requireLogin, requireRole("admin", "cashier"), requireStation("snack"));
 
 const CATEGORIES = ["Snack", "Drink", "Merchandise", "Supply"];
 

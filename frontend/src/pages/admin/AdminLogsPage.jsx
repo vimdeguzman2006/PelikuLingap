@@ -3,26 +3,66 @@ import api from "../../services/api";
 import { formatDate, formatTime } from "../../utils/format";
 
 // Friendly names for the action codes saved in the database
+
 const ACTION_LABELS = {
   LOGIN: "Login",
   REGISTER: "Registration",
+  ADD_BIRTHDATE: "Birthdate added",
+  BIRTHDATE_CHANGED: "Birthdate changed",
+  PROFILE_UPDATED: "Profile updated",
+  EMAIL_CHANGED: "Email changed",
+  PASSWORD_CHANGED: "Password changed",
+  PASSWORD_RESET: "Password reset by admin",
+  PASSWORD_RESET_REQUESTED: "Password reset requested",
+  PASSWORD_RESET_DONE: "Password reset by email code",
+  PAYMENT_ADDED: "Payment method added",
+  PAYMENT_UPDATED: "Payment method edited",
+  PAYMENT_REMOVED: "Payment method removed",
+  ACCOUNT_DELETED: "Account deleted",
+  ACCOUNT_RESTORED: "Account restored",
   BOOK_TICKETS: "Ticket booking",
   CANCEL_RESERVATION: "Reservation cancelled",
   COUNTER_SALE: "Snack bar sale",
   CANCEL_SALE: "Sale cancelled",
+  ADD_FILM: "Film added",
+  EDIT_FILM: "Film edited",
+  DELETE_FILM: "Film deleted",
+  ADD_HALL: "Cinema hall added",
+  EDIT_HALL: "Cinema hall edited",
+  DELETE_HALL: "Cinema hall deleted",
+  ADD_SHOWTIME: "Showtime added",
+  EDIT_SHOWTIME: "Showtime edited",
+  DELETE_SHOWTIME: "Showtime deleted",
   ADD_ITEM: "Item added",
   EDIT_ITEM: "Item edited",
   RESTOCK_ITEM: "Item restocked",
   DELETE_ITEM: "Item deleted",
-  DELETE_SHOWTIME: "Showtime deleted",
-  CREATE_USER: "User created",
+  CREATE_USER: "Cashier created",
   UPDATE_USER: "User updated",
-  DELETE_USER: "User deleted"
+  USER_DEACTIVATED: "Account deactivated",
+  USER_REACTIVATED: "Account reactivated",
+  DELETE_USER: "User deleted",
+  ADMIN_DELETED: "Admin deleted",
+  PROMO_CREATED: "Promo created",
+  PROMO_UPDATED: "Promo edited",
+  PROMO_ACTIVATED: "Promo turned on",
+  PROMO_DEACTIVATED: "Promo turned off",
+  CHECK_IN: "Ticket checked in",
+  CHECK_IN_REJECTED: "Ticket turned away",
+  COMBO_CREATED: "Combo created",
+  COMBO_UPDATED: "Combo edited",
+  COMBO_ACTIVATED: "Combo turned on",
+  COMBO_DEACTIVATED: "Combo turned off"
 };
 
 // Badge color by kind of action
 function actionStyle(action) {
-  if (action.includes("CANCEL") || action.includes("DELETE")) {
+  if (
+    action.includes("CANCEL") ||
+    action.includes("DELETE") ||
+    action.includes("DEACTIVATED") ||
+    action.includes("REJECTED")
+  ) {
     return "bg-red-100 text-red-800";
   }
   if (action === "LOGIN" || action === "REGISTER") {

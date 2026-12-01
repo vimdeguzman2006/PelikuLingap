@@ -1,3 +1,4 @@
+
 import { useEffect, useState } from "react";
 import api from "../../services/api";
 import { formatDate, formatTime, formatPeso } from "../../utils/format";
@@ -26,7 +27,7 @@ export default function AdminSalesPage() {
 
   async function handleCancel(sale) {
     const reason = window.prompt(
-      `Why is sale #${sale.id} (${formatPeso(sale.total_amount)}) being cancelled? The items go back to stock and this is saved in the activity log.`
+      `Why is sale ${sale.reference_code || "#" + sale.id} (${formatPeso(sale.total_amount)}) being cancelled? The items go back to stock and this is saved in the activity log.`
     );
     if (reason === null) return;
     if (reason.trim().length < 3) {
@@ -47,7 +48,9 @@ export default function AdminSalesPage() {
 
   const filtered = sales.filter(
     (s) =>
-      `${s.items} ${s.cashier_name}`.toLowerCase().includes(search.toLowerCase()) &&
+      `${s.reference_code || ""} ${s.items} ${s.cashier_name}`
+        .toLowerCase()
+        .includes(search.toLowerCase()) &&
       (status === "" || s.status === status) &&
       (saleDate === "" || s.created_at.slice(0, 10) === saleDate)
   );
@@ -69,7 +72,7 @@ export default function AdminSalesPage() {
           <input
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search item or cashier..."
+            placeholder="Search code, item or cashier..."
             className="rounded border p-3"
           />
           <select
@@ -107,7 +110,7 @@ export default function AdminSalesPage() {
           <table className="w-full text-left text-sm">
             <thead className="bg-neutral-950 text-amber-400">
               <tr>
-                <th className="p-3">#</th>
+                <th className="p-3">Reference</th>
                 <th className="p-3">Date</th>
                 <th className="p-3">Items</th>
                 <th className="p-3">Cashier</th>
@@ -126,11 +129,15 @@ export default function AdminSalesPage() {
               )}
               {filtered.map((s) => (
                 <tr key={s.id} className="border-t">
-                  <td className="p-3">{s.id}</td>
+                  <td className="p-3 whitespace-nowrap font-mono text-xs">
+                    {s.reference_code || `#${s.id}`}
+                  </td>
                   <td className="p-3">
                     {formatDate(s.created_at.slice(0, 10))}
                     <br />
-                    <span className="text-gray-500">{formatTime(s.created_at.slice(11))}</span>
+                    <span className="text-gray-500">
+                      {formatTime(s.created_at.slice(11))}
+                    </span>
                   </td>
                   <td className="p-3">{s.items}</td>
                   <td className="p-3">{s.cashier_name}</td>
@@ -147,14 +154,22 @@ export default function AdminSalesPage() {
                     </span>
                   </td>
                   <td className="p-3">
-                    {s.status === "Completed" && (
-                      <button
-                        onClick={() => handleCancel(s)}
-                        className="rounded bg-red-600 px-3 py-1 text-white hover:bg-red-700"
-                      >
-                        Cancel
-                      </button>
-                    )}
+                    {s.status === "Completed" &&
+                      (Number(s.can_cancel) === 1 ? (
+                        <button
+                          onClick={() => handleCancel(s)}
+                          className="rounded bg-red-600 px-3 py-1 text-white hover:bg-red-700"
+                        >
+                          Cancel
+                        </button>
+                      ) : (
+                        <span
+                          title="Only sales made today can be cancelled"
+                          className="rounded bg-gray-100 px-3 py-1 text-gray-500"
+                        >
+                          Locked
+                        </span>
+                      ))}
                   </td>
                 </tr>
               ))}

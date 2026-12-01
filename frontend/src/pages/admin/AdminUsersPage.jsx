@@ -1,31 +1,38 @@
 import { useEffect, useState } from "react";
 import api from "../../services/api";
 import { useAuth } from "../../context/AuthContext";
+import PasswordChecklist from "../../components/PasswordChecklist";
+import { MAX_PASSWORD, passwordProblem } from "../../utils/passwordRules";
 import { formatDate, formatTime } from "../../utils/format";
 
-const ROLES = ["admin", "cashier", "customer"];
+const ROLES = ["superadmin", "admin", "cashier", "customer"];
+
+const STATION_LABELS = { counter: "Counter", snack: "Snack Bar", usher: "Usher" };
 
 const roleBadge = {
+  superadmin: "bg-purple-100 text-purple-800",
   admin: "bg-red-100 text-red-800",
   cashier: "bg-amber-100 text-amber-800",
   customer: "bg-blue-100 text-blue-800"
 };
 
-const emptyForm = {
-  full_name: "",
-  email: "",
-  password: "",
-  role: ""
+const statusBadge = {
+  active: "bg-green-100 text-green-800",
+  deactivated: "bg-yellow-100 text-yellow-800",
+  deleted: "bg-gray-200 text-gray-600"
 };
 
 export default function AdminUsersPage() {
   const { user: currentUser } = useAuth();
 
   const [users, setUsers] = useState([]);
-  const [form, setForm] = useState(emptyForm);
-  const [editingId, setEditingId] = useState(null);
+  const [station, setStation] = useState("");
+  const [password, setPassword] = useState("");
+  const [created, setCreated] = useState(null);
+  const [resetting, setResetting] = useState(null);
   const [search, setSearch] = useState("");
   const [roleFilter, setRoleFilter] = useState("");
+  const [statusFilter, setStatusFilter] = useState("");
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
@@ -44,190 +51,212 @@ export default function AdminUsersPage() {
     loadUsers();
   }, []);
 
-  function handleChange(event) {
-    const { name, value } = event.target;
-    setForm((previous) => ({ ...previous, [name]: value }));
-  }
-
-  function handleEdit(user) {
-    setEditingId(user.id);
-    setForm({
-      full_name: user.full_name,
-      email: user.email,
-      password: "",
-      role: user.role
-    });
-    setMessage("");
-    setError("");
-    window.scrollTo({ top: 0, behavior: "smooth" });
-  }
-
-  function handleCancelEdit() {
-    setEditingId(null);
-    setForm(emptyForm);
+  function clearNotes() {
     setMessage("");
     setError("");
   }
 
-  async function handleSave(event) {
+  async function handleCreate(event) {
     event.preventDefault();
+    clearNotes();
+    setCreated(null);
+
+    const problem = passwordProblem(password);
+    if (problem) {
+      setError(problem);
+      return;
+    }
+
     try {
       setSaving(true);
-      setMessage("");
-      setError("");
-
-      if (editingId !== null) {
-        await api.put(`/users/${editingId}`, {
-          full_name: form.full_name,
-          role: form.role,
-          password: form.password
-        });
-        setMessage("User updated successfully.");
-      } else {
-        await api.post("/users", form);
-        setMessage("User created successfully.");
-      }
-
-      setEditingId(null);
-      setForm(emptyForm);
+      const response = await api.post("/users", { station, password });
+      setCreated(response.data);
+      setPassword("");
       await loadUsers();
     } catch (err) {
-      setError(err.response?.data?.message || "Unable to save the user.");
+      setError(err.response?.data?.message || "Unable to create the cashier.");
     } finally {
       setSaving(false);
     }
   }
 
-  async function handleDelete(user) {
-    const confirmed = window.confirm(`Delete the account of ${user.full_name}?`);
-    if (!confirmed) return;
+  async function handleReset(event) {
+    event.preventDefault();
+    clearNotes();
+
+    const problem = passwordProblem(resetting.password);
+    if (problem) {
+      setError(problem);
+      return;
+    }
 
     try {
-      setMessage("");
-      setError("");
-      await api.delete(`/users/${user.id}`);
-      if (editingId === user.id) handleCancelEdit();
-      setMessage("User deleted successfully.");
-      await loadUsers();
+      const response = await api.put(`/users/${resetting.id}/password`, {
+        new_password: resetting.password
+      });
+      setMessage(response.data.message);
+      setResetting(null);
     } catch (err) {
-      setError(err.response?.data?.message || "Unable to delete the user.");
+      setError(err.response?.data?.message || "Unable to reset the password.");
     }
   }
 
-  const countOf = (role) => users.filter((u) => u.role === role).length;
+  async function handleStatus(user, status) {
+    const question =
+      status === "deactivated"
+        ? `Deactivate ${user.full_name}? They will not be able to log in until you reactivate them.`
+        : `Reactivate ${user.full_name}?`;
+    if (!window.confirm(question)) return;
 
+    try {
+      clearNotes();
+      const response = await api.put(`/users/${user.id}/status`, { status });
+      setMessage(response.data.message);
+      await loadUsers();
+    } catch (err) {
+      setError(err.response?.data?.message || "Unable to change the status.");
+    }
+  }
+
+  async function handleDelete(user) {
+    if (!window.confirm(`Delete ${user.full_name}? This can't be undone.`)) return;
+
+    try {
+      clearNotes();
+      await api.delete(`/users/${user.id}`);
+      setMessage("Cashier deleted successfully.");
+      await loadUsers();
+    } catch (err) {
+      setError(err.response?.data?.message || "Unable to delete the cashier.");
+    }
+  }
+
+  const live = users.filter((u) => u.status !== "deleted");
+  const countOf = (role) => live.filter((u) => u.role === role).length;
+  const deactivatedCount = users.filter((u) => u.status === "deactivated").length;
+
+  // Deleted accounts only show when the Deleted status is picked
   const filteredUsers = users.filter(
     (u) =>
       `${u.full_name} ${u.email}`.toLowerCase().includes(search.toLowerCase()) &&
-      (roleFilter === "" || u.role === roleFilter)
+      (roleFilter === "" || u.role === roleFilter) &&
+      (statusFilter === "" ? u.status !== "deleted" : u.status === statusFilter)
   );
-
-  const editingSelf = editingId !== null && editingId === currentUser?.id;
 
   return (
     <div>
       <h1 className="mb-6 text-3xl font-bold">Users</h1>
 
-      <div className="mb-6 grid gap-4 md:grid-cols-3">
+      <div className="mb-6 grid gap-4 md:grid-cols-5">
         {ROLES.map((role) => (
           <div key={role} className="rounded-lg bg-white p-5 shadow">
             <p className="text-sm capitalize text-gray-500">{role}s</p>
             <p className="text-3xl font-bold">{countOf(role)}</p>
           </div>
         ))}
+        <div className="rounded-lg bg-white p-5 shadow">
+          <p className="text-sm text-gray-500">Deactivated</p>
+          <p className={`text-3xl font-bold ${deactivatedCount > 0 ? "text-yellow-600" : ""}`}>
+            {deactivatedCount}
+          </p>
+        </div>
       </div>
 
       <form
-        onSubmit={handleSave}
+        onSubmit={handleCreate}
         autoComplete="off"
-        className="mb-8 grid gap-4 rounded-lg bg-white p-6 shadow md:grid-cols-2"
+        className="mb-6 grid gap-4 rounded-lg bg-white p-6 shadow md:grid-cols-[1fr_1fr_auto]"
       >
-        <h2 className="text-xl font-semibold md:col-span-2">
-          {editingId !== null ? "Edit User" : "Add New User"}
-        </h2>
-
-        <input
-          name="full_name"
-          value={form.full_name}
-          onChange={handleChange}
-          placeholder="Full name"
+        <h2 className="text-xl font-semibold md:col-span-3">Add a cashier</h2>
+        <p className="text-sm text-gray-600 md:col-span-3">
+          Choose the station. The name and login email are made automatically, like
+          Snack Bar 2 and snackbar2@pelikulingap.com. Counter cashiers sell tickets,
+          Snack Bar cashiers sell snacks and merchandise, and ushers check tickets in.
+        </p>
+        <select
+          value={station}
+          onChange={(e) => setStation(e.target.value)}
           required
           className="rounded border p-3"
-        />
-        <input
-          name="email"
-          type="email"
-          value={form.email}
-          onChange={handleChange}
-          placeholder="Email"
-          required
-          disabled={editingId !== null}
-          autoComplete="off"
-          className="rounded border p-3 disabled:bg-gray-100"
-        />
-        <select
-          name="role"
-          value={form.role}
-          onChange={handleChange}
-          required
-          disabled={editingSelf}
-          className="rounded border p-3 disabled:bg-gray-100"
         >
-          <option value="">Select a role</option>
-          {ROLES.map((role) => (
-            <option key={role} value={role} className="capitalize">{role}</option>
-          ))}
+          <option value="">Select a station</option>
+          <option value="counter">Counter (tickets)</option>
+          <option value="snack">Snack Bar (snacks and merchandise)</option>
+          <option value="usher">Usher (ticket check-in)</option>
         </select>
         <input
-          name="password"
           type="password"
-          value={form.password}
-          onChange={handleChange}
-          placeholder={
-            editingId !== null ? "New password (leave blank to keep the current one)" : "Password (at least 6 characters)"
-          }
-          required={editingId === null}
-          minLength={6}
+          value={password}
+          onChange={(e) => setPassword(e.target.value)}
+          placeholder="Password"
+          maxLength={MAX_PASSWORD}
+          required
           autoComplete="new-password"
           className="rounded border p-3"
         />
-
-        {editingSelf && (
-          <p className="text-sm text-gray-500 md:col-span-2">
-            You can't change your own role, so you can't lock yourself out.
-          </p>
-        )}
-        {editingId !== null && (
-          <p className="text-sm text-gray-500 md:col-span-2">
-            The email can't be changed. Enter a new password only if you want to reset it.
-          </p>
-        )}
-
-        <div className="flex gap-3 md:col-span-2">
-          <button
-            type="submit"
-            disabled={saving}
-            className="rounded bg-red-700 px-5 py-3 text-white hover:bg-red-800 disabled:opacity-50"
-          >
-            {saving ? "Saving..." : editingId !== null ? "Update User" : "Save User"}
-          </button>
-          {editingId !== null && (
-            <button
-              type="button"
-              onClick={handleCancelEdit}
-              className="rounded bg-gray-500 px-5 py-3 text-white"
-            >
-              Cancel
-            </button>
-          )}
+        <button
+          type="submit"
+          disabled={saving}
+          className="rounded bg-red-700 px-5 py-3 text-white hover:bg-red-800 disabled:opacity-50"
+        >
+          {saving ? "Creating..." : "Create cashier"}
+        </button>
+        <div className="md:col-span-3">
+          <PasswordChecklist password={password} />
         </div>
 
-        {message && <p className="text-green-700 md:col-span-2">{message}</p>}
-        {error && <p className="text-red-600 md:col-span-2">{error}</p>}
+        {created && (
+          <div className="rounded border-l-4 border-green-600 bg-green-100 p-4 text-sm text-green-800 md:col-span-3">
+            Created <strong>{created.full_name}</strong>. Login email:{" "}
+            <strong>{created.email}</strong>. Give them this email and the password
+            you just chose.
+          </div>
+        )}
       </form>
 
+      {resetting && (
+        <form
+          onSubmit={handleReset}
+          autoComplete="off"
+          className="mb-6 grid gap-3 rounded-lg bg-white p-6 shadow md:grid-cols-[1fr_auto_auto]"
+        >
+          <h2 className="text-lg font-semibold md:col-span-3">
+            Reset the password of {resetting.name}
+          </h2>
+          <input
+            type="password"
+            value={resetting.password}
+            onChange={(e) => setResetting({ ...resetting, password: e.target.value })}
+            placeholder="New password"
+            maxLength={MAX_PASSWORD}
+            required
+            autoComplete="new-password"
+            className="rounded border p-3"
+          />
+          <button
+            type="submit"
+            className="rounded bg-red-700 px-5 py-3 text-white hover:bg-red-800"
+          >
+            Save password
+          </button>
+          <button
+            type="button"
+            onClick={() => setResetting(null)}
+            className="rounded bg-gray-500 px-5 py-3 text-white"
+          >
+            Cancel
+          </button>
+          <div className="md:col-span-3">
+            <PasswordChecklist password={resetting.password} />
+          </div>
+        </form>
+      )}
+
+      {message && <p className="mb-3 text-green-700">{message}</p>}
+      {error && <p className="mb-3 text-red-600">{error}</p>}
+
       <div className="rounded-lg bg-white p-5 shadow">
-        <div className="mb-4 grid gap-3 md:grid-cols-3">
+        <div className="mb-4 grid gap-3 md:grid-cols-4">
           <input
             value={search}
             onChange={(e) => setSearch(e.target.value)}
@@ -244,11 +273,22 @@ export default function AdminUsersPage() {
               <option key={role} value={role}>{role}</option>
             ))}
           </select>
+          <select
+            value={statusFilter}
+            onChange={(e) => setStatusFilter(e.target.value)}
+            className="rounded border p-3"
+          >
+            <option value="">All (except deleted)</option>
+            <option value="active">Active</option>
+            <option value="deactivated">Deactivated</option>
+            <option value="deleted">Deleted</option>
+          </select>
           <button
             type="button"
             onClick={() => {
               setSearch("");
               setRoleFilter("");
+              setStatusFilter("");
             }}
             className="rounded bg-gray-200 p-3 hover:bg-gray-300"
           >
@@ -260,10 +300,11 @@ export default function AdminUsersPage() {
           <table className="w-full text-left text-sm">
             <thead className="bg-neutral-950 text-amber-400">
               <tr>
-                <th className="p-3">ID</th>
                 <th className="p-3">Name</th>
                 <th className="p-3">Email</th>
                 <th className="p-3">Role</th>
+                <th className="p-3">Station</th>
+                <th className="p-3">Status</th>
                 <th className="p-3">Joined</th>
                 <th className="p-3">Last login</th>
                 <th className="p-3">Actions</th>
@@ -272,16 +313,16 @@ export default function AdminUsersPage() {
             <tbody>
               {filteredUsers.length === 0 && (
                 <tr>
-                  <td colSpan="7" className="p-4 text-center text-gray-500">
+                  <td colSpan="8" className="p-4 text-center text-gray-500">
                     No users found.
                   </td>
                 </tr>
               )}
               {filteredUsers.map((u) => {
                 const isSelf = u.id === currentUser?.id;
+                const manageable = u.role === "cashier" && u.status !== "deleted";
                 return (
                   <tr key={u.id} className="border-t">
-                    <td className="p-3">{u.id}</td>
                     <td className="p-3 font-medium">
                       {u.full_name}
                       {isSelf && (
@@ -298,6 +339,16 @@ export default function AdminUsersPage() {
                         {u.role}
                       </span>
                     </td>
+                    <td className="p-3">
+                      {u.station ? STATION_LABELS[u.station] : <span className="text-gray-500">-</span>}
+                    </td>
+                    <td className="p-3">
+                      <span
+                        className={`rounded px-2 py-1 text-xs font-medium capitalize ${statusBadge[u.status]}`}
+                      >
+                        {u.status}
+                      </span>
+                    </td>
                     <td className="p-3">{formatDate(u.created_at.slice(0, 10))}</td>
                     <td className="p-3">
                       {u.last_login ? (
@@ -311,30 +362,45 @@ export default function AdminUsersPage() {
                       )}
                     </td>
                     <td className="p-3">
-                      <div className="flex items-center gap-2">
-                        <button
-                          onClick={() => handleEdit(u)}
-                          className="rounded bg-amber-500 px-3 py-1 text-white hover:bg-amber-600"
-                        >
-                          Edit
-                        </button>
-                        {!isSelf &&
-                          (Number(u.record_count) === 0 ? (
+                      {manageable ? (
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            onClick={() =>
+                              setResetting({ id: u.id, name: u.full_name, password: "" })
+                            }
+                            className="rounded bg-amber-500 px-3 py-1 text-white hover:bg-amber-600"
+                          >
+                            Reset password
+                          </button>
+                          {u.status === "active" ? (
+                            <button
+                              onClick={() => handleStatus(u, "deactivated")}
+                              className="rounded bg-gray-500 px-3 py-1 text-white hover:bg-gray-600"
+                            >
+                              Deactivate
+                            </button>
+                          ) : (
+                            <button
+                              onClick={() => handleStatus(u, "active")}
+                              className="rounded bg-green-600 px-3 py-1 text-white hover:bg-green-700"
+                            >
+                              Reactivate
+                            </button>
+                          )}
+                          {Number(u.record_count) === 0 && (
                             <button
                               onClick={() => handleDelete(u)}
                               className="rounded bg-red-600 px-3 py-1 text-white hover:bg-red-700"
                             >
                               Delete
                             </button>
-                          ) : (
-                            <span
-                              title="This account has bookings or sales, so it can't be deleted"
-                              className="rounded bg-gray-100 px-3 py-1 text-gray-500"
-                            >
-                              Has records
-                            </span>
-                          ))}
-                      </div>
+                          )}
+                        </div>
+                      ) : (
+                        <span className="text-gray-500">
+                          {u.status === "deleted" ? "Deleted" : "Read only"}
+                        </span>
+                      )}
                     </td>
                   </tr>
                 );

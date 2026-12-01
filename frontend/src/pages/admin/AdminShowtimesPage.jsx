@@ -7,7 +7,9 @@ const emptyForm = {
   hall_id: "",
   show_date: todayString(),
   show_time: "",
-  price: ""
+  price: "",
+  promo_label: "",
+  regular_price: ""
 };
 
 // Adds minutes to "HH:MM:SS" and says if the result passes midnight
@@ -72,7 +74,9 @@ export default function AdminShowtimesPage() {
       hall_id: String(showtime.hall_id),
       show_date: showtime.show_date,
       show_time: showtime.show_time.slice(0, 5),
-      price: String(showtime.price)
+      price: String(showtime.price),
+      promo_label: showtime.promo_label || "",
+      regular_price: showtime.regular_price ? String(Number(showtime.regular_price)) : ""
     });
     setMessage("");
     setError("");
@@ -88,6 +92,15 @@ export default function AdminShowtimesPage() {
 
   async function handleSave(event) {
     event.preventDefault();
+
+    // The promo fields go together
+    const hasLabel = form.promo_label.trim() !== "";
+    const hasRegular = form.regular_price !== "";
+    if (hasLabel !== hasRegular) {
+      setError("A promo showtime needs both a promo label and a regular price.");
+      return;
+    }
+
     try {
       setSaving(true);
       setMessage("");
@@ -98,7 +111,9 @@ export default function AdminShowtimesPage() {
         hall_id: Number(form.hall_id),
         show_date: form.show_date,
         show_time: form.show_time,
-        price: Number(form.price)
+        price: Number(form.price),
+        promo_label: form.promo_label.trim(),
+        regular_price: hasRegular ? Number(form.regular_price) : ""
       };
 
       if (editingId !== null) {
@@ -232,6 +247,36 @@ export default function AdminShowtimesPage() {
           required
           className="rounded border p-3"
         />
+        <div />
+
+        <div className="rounded border border-dashed p-4 md:col-span-2">
+          <p className="mb-3 text-sm font-semibold">Promo showtime (optional)</p>
+          <p className="mb-3 text-xs text-gray-500">
+            Use this for early bird or matinee deals. Customers see the label and the
+            regular price crossed out, and the ticket price above is what they pay.
+            Promo codes and counter discounts can't be added on top.
+          </p>
+          <div className="grid gap-3 md:grid-cols-2">
+            <input
+              name="promo_label"
+              value={form.promo_label}
+              onChange={handleChange}
+              placeholder="Label, like Early Bird"
+              maxLength={40}
+              className="rounded border p-3"
+            />
+            <input
+              name="regular_price"
+              type="number"
+              min="0"
+              step="0.01"
+              value={form.regular_price}
+              onChange={handleChange}
+              placeholder="Regular price (higher than the ticket price)"
+              className="rounded border p-3"
+            />
+          </div>
+        </div>
 
         <p className="text-sm text-gray-500 md:col-span-2">
           Screenings start no earlier than 9:00 AM and must end by 1:00 AM. Leave
@@ -363,7 +408,19 @@ export default function AdminShowtimesPage() {
                   <td className="p-3">{s.hall_name}</td>
                   <td className="p-3">{formatDate(s.show_date)}</td>
                   <td className="p-3">{formatTime(s.show_time)}</td>
-                  <td className="p-3">{formatPeso(s.price)}</td>
+                  <td className="p-3">
+                    {s.regular_price && (
+                      <span className="mr-1 text-xs text-gray-400 line-through">
+                        {formatPeso(s.regular_price)}
+                      </span>
+                    )}
+                    {formatPeso(s.price)}
+                    {s.promo_label && (
+                      <span className="mt-1 block w-fit rounded bg-amber-100 px-2 py-0.5 text-xs text-amber-800">
+                        {s.promo_label}
+                      </span>
+                    )}
+                  </td>
                   <td className="p-3">
                     {s.seats_taken} / {s.capacity}
                   </td>

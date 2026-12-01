@@ -2,6 +2,7 @@ const express = require("express");
 const router = express.Router();
 const db = require("../config/db");
 const nextId = require("../utils/nextId");
+const logActivity = require("../utils/logActivity");
 const { requireLogin, requireRole } = require("../middleware/auth");
 
 router.use(requireLogin, requireRole("admin"));
@@ -25,52 +26,73 @@ router.get("/", async (req, res) => {
 
 // POST: Add a hall (named "Cinema X" automatically) and create its seats
 router.post("/", async (req, res) => {
-  try {
-    const rows = Number(req.body.total_rows);
-    const perRow = Number(req.body.seats_per_row);
+  const rows = Number(req.body.total_rows);
+  const perRow = Number(req.body.seats_per_row);
 
-    if (
-      !Number.isInteger(rows) || rows < 1 || rows > 20 ||
-      !Number.isInteger(perRow) || perRow < 1 || perRow > 20
-    ) {
-      return res.status(400).json({
-        message: "Enter 1 to 20 rows and 1 to 20 seats per row."
-      });
-    }
+  if (
+    !Number.isInteger(rows) || rows < 1 || rows > 20 ||
+    !Number.isInteger(perRow) || perRow < 1 || perRow > 20
+  ) {
+    return res.status(400).json({
+      message: "Enter 1 to 20 rows and 1 to 20 seats per row."
+    });
+  }
+
+  const conn = await db.getConnection();
+
+  try {
+    await conn.beginTransaction();
 
     const hallId = await nextId("halls");
-    await db.query(
+    const hallName = `Cinema ${hallId}`;
+
+    await conn.query(
       "INSERT INTO halls (id, name, total_rows, seats_per_row) VALUES (?, ?, ?, ?)",
-      [hallId, `Cinema ${hallId}`, rows, perRow]
+      [hallId, hallName, rows, perRow]
     );
 
-    // Row 0 = A, row 1 = B, and so on
+    // Row 0 = A, row 1 = B, and so on. All seats are saved in one go.
+    const seatValues = [];
     for (let r = 0; r < rows; r++) {
       const rowLabel = String.fromCharCode(65 + r);
       for (let n = 1; n <= perRow; n++) {
-        await db.query(
-          "INSERT INTO seats (hall_id, row_label, seat_number) VALUES (?, ?, ?)",
-          [hallId, rowLabel, n]
-        );
+        seatValues.push([hallId, rowLabel, n]);
       }
     }
+    await conn.query(
+      "INSERT INTO seats (hall_id, row_label, seat_number) VALUES ?",
+      [seatValues]
+    );
 
+    await conn.commit();
+    await logActivity(
+      req.user.id,
+      "ADD_HALL",
+      `${hallName}: ${rows} rows x ${perRow} seats (${rows * perRow} seats)`
+    );
     res.status(201).json({ message: "Cinema hall saved successfully", id: hallId });
   } catch (error) {
+    await conn.rollback();
     console.error("Error saving hall:", error);
     res.status(500).json({ message: "Failed to save hall" });
+  } finally {
+    conn.release();
   }
 });
 
 // DELETE: Remove a hall (its seats are deleted too)
 router.delete("/:id", async (req, res) => {
   try {
-    const [result] = await db.query("DELETE FROM halls WHERE id = ?", [
-      Number(req.params.id)
-    ]);
-    if (result.affectedRows === 0) {
+    const hallId = Number(req.params.id);
+
+    const [rows] = await db.query("SELECT name FROM halls WHERE id = ?", [hallId]);
+    if (rows.length === 0) {
       return res.status(404).json({ message: "Hall not found." });
     }
+
+    await db.query("DELETE FROM halls WHERE id = ?", [hallId]);
+
+    await logActivity(req.user.id, "DELETE_HALL", `${rows[0].name} (hall #${hallId})`);
     res.json({ message: "Cinema hall deleted successfully" });
   } catch (error) {
     if (error.code === "ER_ROW_IS_REFERENCED_2") {

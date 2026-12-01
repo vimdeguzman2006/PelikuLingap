@@ -3,42 +3,45 @@ const bcrypt = require("bcrypt");
 const router = express.Router();
 const db = require("../config/db");
 const logActivity = require("../utils/logActivity");
+const { checkPassword } = require("../utils/validators");
 const { requireLogin, requireRole } = require("../middleware/auth");
 
 router.use(requireLogin, requireRole("admin"));
 
-const ROLES = ["admin", "cashier", "customer"];
-const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const EMAIL_DOMAIN = "pelikulingap.com";
 
-// GET: Load users (optional ?search= &role=)
+// How each cashier station is named. A new Snack Bar cashier becomes "Snack Bar 2" and snackbar2@...
+const STATIONS = {
+  counter: { prefix: "Counter", emailPrefix: "counter" },
+  snack: { prefix: "Snack Bar", emailPrefix: "snackbar" },
+  usher: { prefix: "Usher", emailPrefix: "usher" }
+};
+
+// Loads a user, but only if they are a cashier. Returns null otherwise.
+async function loadCashier(id) {
+  const [rows] = await db.query(
+    "SELECT id, full_name, email, status FROM users WHERE id = ? AND role = 'cashier'",
+    [id]
+  );
+  return rows[0] || null;
+}
+
+// GET: Everyone (the page filters by role and status)
 router.get("/", async (req, res) => {
   try {
-    const { search, role } = req.query;
-    // The password hash is never sent.
+    // The password hash, birthdate, and phone are never sent.
     // record_count is how many bookings and sales belong to the user.
-    let sql = `
-      SELECT u.id, u.full_name, u.email, u.role, u.created_at,
+    const [users] = await db.query(`
+      SELECT u.id, u.full_name, u.email, u.role, u.station, u.status, u.created_at,
              (SELECT MAX(l.created_at) FROM activity_logs l
               WHERE l.user_id = u.id AND l.action = 'LOGIN') AS last_login,
              ((SELECT COUNT(*) FROM reservations r
                WHERE r.user_id = u.id OR r.sold_by = u.id)
               + (SELECT COUNT(*) FROM sales s WHERE s.cashier_id = u.id)) AS record_count
       FROM users u
-      WHERE 1 = 1
-    `;
-    const params = [];
-
-    if (search) {
-      sql += " AND (u.full_name LIKE ? OR u.email LIKE ?)";
-      params.push(`%${search}%`, `%${search}%`);
-    }
-    if (role) {
-      sql += " AND u.role = ?";
-      params.push(role);
-    }
-
-    sql += " ORDER BY u.role, u.full_name";
-    const [users] = await db.query(sql, params);
+      ORDER BY FIELD(u.role, 'superadmin', 'admin', 'cashier', 'customer'),
+               u.station, CHAR_LENGTH(u.full_name), u.full_name
+    `);
     res.json(users);
   } catch (error) {
     console.error("Error loading users:", error);
@@ -46,104 +49,167 @@ router.get("/", async (req, res) => {
   }
 });
 
-// POST: Create an account (admin picks the role)
+// POST: Create the next cashier for a station. The name and email are made automatically.
 router.post("/", async (req, res) => {
   try {
-    const { full_name, email, password, role } = req.body;
+    const { password, station } = req.body;
 
-    if (
-      typeof full_name !== "string" || !full_name.trim() || full_name.trim().length > 100 ||
-      typeof email !== "string" || !EMAIL_PATTERN.test(email.trim()) ||
-      typeof password !== "string" || password.length < 6 ||
-      !ROLES.includes(role)
-    ) {
+    const info = STATIONS[station];
+    if (!info) {
+      return res.status(400).json({ message: "Choose a station: Counter, Snack Bar, or Usher." });
+    }
+
+    const passwordProblem = checkPassword(password);
+    if (passwordProblem) {
+      return res.status(400).json({ message: passwordProblem });
+    }
+
+    // The next number after the highest name for this station
+    const [rows] = await db.query(
+      `SELECT COALESCE(MAX(CAST(SUBSTRING(full_name, ?) AS UNSIGNED)), 0) AS highest
+       FROM users
+       WHERE role = 'cashier' AND station = ? AND full_name REGEXP ?`,
+      [info.prefix.length + 2, station, `^${info.prefix} [0-9]+$`]
+    );
+    let number = Number(rows[0].highest) + 1;
+
+    // Skip ahead if that email is somehow already taken
+    let email = `${info.emailPrefix}${number}@${EMAIL_DOMAIN}`;
+    for (let tries = 0; tries < 50; tries++) {
+      const [taken] = await db.query("SELECT id FROM users WHERE email = ?", [email]);
+      if (taken.length === 0) break;
+      number += 1;
+      email = `${info.emailPrefix}${number}@${EMAIL_DOMAIN}`;
+    }
+
+    const fullName = `${info.prefix} ${number}`;
+    const passwordHash = await bcrypt.hash(password, 10);
+
+    await db.query(
+      `INSERT INTO users (full_name, email, password_hash, role, station, terms_accepted_at)
+       VALUES (?, ?, ?, 'cashier', ?, NOW())`,
+      [fullName, email, passwordHash, station]
+    );
+
+    await logActivity(req.user.id, "CREATE_USER", `${fullName} (${email})`);
+    res.status(201).json({
+      message: "Cashier created",
+      full_name: fullName,
+      email,
+      station
+    });
+  } catch (error) {
+    console.error("Error creating cashier:", error);
+    res.status(500).json({ message: "Failed to create the cashier" });
+  }
+});
+
+// PUT: Change my own (admin) password. This must come before the /:id routes.
+router.put("/me/password", async (req, res) => {
+  try {
+    const { current_password, new_password } = req.body;
+
+    const [rows] = await db.query("SELECT password_hash FROM users WHERE id = ?", [req.user.id]);
+    const matches =
+      typeof current_password === "string" &&
+      (await bcrypt.compare(current_password, rows[0].password_hash));
+    if (!matches) {
+      return res.status(400).json({ message: "Your current password is incorrect." });
+    }
+
+    const problem = checkPassword(new_password);
+    if (problem) {
+      return res.status(400).json({ message: problem });
+    }
+    if (new_password === current_password) {
       return res.status(400).json({
-        message: "Enter a name, a valid email, a password of at least 6 characters, and a role."
+        message: "The new password must be different from the current one."
       });
     }
 
-    const cleanEmail = email.trim().toLowerCase();
-
-    const [existing] = await db.query("SELECT id FROM users WHERE email = ?", [cleanEmail]);
-    if (existing.length > 0) {
-      return res.status(409).json({ message: "That email is already registered." });
-    }
-
-    const passwordHash = await bcrypt.hash(password, 10);
-    const [result] = await db.query(
-      `INSERT INTO users (full_name, email, password_hash, role, terms_accepted_at)
-       VALUES (?, ?, ?, ?, NOW())`,
-      [full_name.trim(), cleanEmail, passwordHash, role]
+    const passwordHash = await bcrypt.hash(new_password, 10);
+    await db.query(
+      "UPDATE users SET password_hash = ?, must_change_password = 0 WHERE id = ?",
+      [passwordHash, req.user.id]
     );
 
-    await logActivity(
-      req.user.id,
-      "CREATE_USER",
-      `${role}: ${full_name.trim()} (${cleanEmail})`
-    );
-    res.status(201).json({ message: "User created successfully", id: result.insertId });
+    await logActivity(req.user.id, "PASSWORD_CHANGED", "Admin changed their own password");
+    res.json({ message: "Your password was changed." });
   } catch (error) {
-    console.error("Error creating user:", error);
-    res.status(500).json({ message: "Failed to create user" });
+    console.error("Error changing admin password:", error);
+    res.status(500).json({ message: "Failed to change the password" });
   }
 });
 
-// PUT: Update name and role (password is optional)
-router.put("/:id", async (req, res) => {
+// PUT: Reset a cashier's password
+router.put("/:id/password", async (req, res) => {
   try {
     const id = Number(req.params.id);
-    const { full_name, role, password } = req.body;
+    const { new_password } = req.body;
 
-    if (
-      typeof full_name !== "string" || !full_name.trim() || full_name.trim().length > 100 ||
-      !ROLES.includes(role)
-    ) {
-      return res.status(400).json({ message: "Enter a name and a valid role." });
-    }
-    if (id === req.user.id && role !== "admin") {
-      return res.status(400).json({ message: "You can't remove your own admin access." });
-    }
-    if (password !== undefined && password !== "" && String(password).length < 6) {
-      return res.status(400).json({ message: "A new password must be at least 6 characters." });
+    const problem = checkPassword(new_password);
+    if (problem) {
+      return res.status(400).json({ message: problem });
     }
 
-    let result;
-    if (password) {
-      const passwordHash = await bcrypt.hash(password, 10);
-      [result] = await db.query(
-        "UPDATE users SET full_name = ?, role = ?, password_hash = ? WHERE id = ?",
-        [full_name.trim(), role, passwordHash, id]
-      );
-    } else {
-      [result] = await db.query(
-        "UPDATE users SET full_name = ?, role = ? WHERE id = ?",
-        [full_name.trim(), role, id]
-      );
+    const cashier = await loadCashier(id);
+    if (!cashier) {
+      return res.status(403).json({ message: "Only cashier accounts can be managed here." });
     }
 
-    if (result.affectedRows === 0) {
-      return res.status(404).json({ message: "User not found." });
-    }
+    const passwordHash = await bcrypt.hash(new_password, 10);
+    await db.query("UPDATE users SET password_hash = ? WHERE id = ?", [passwordHash, id]);
 
-    await logActivity(
-      req.user.id,
-      "UPDATE_USER",
-      `User #${id} (${full_name.trim()}) set to ${role}${password ? ", password reset" : ""}`
-    );
-    res.json({ message: "User updated successfully" });
+    await logActivity(req.user.id, "PASSWORD_RESET", `${cashier.full_name} (${cashier.email})`);
+    res.json({ message: `${cashier.full_name}'s password was reset.` });
   } catch (error) {
-    console.error("Error updating user:", error);
-    res.status(500).json({ message: "Failed to update user" });
+    console.error("Error resetting password:", error);
+    res.status(500).json({ message: "Failed to reset the password" });
   }
 });
 
-// DELETE: Remove a user (only accounts with no bookings or sales)
+// PUT: Deactivate or reactivate a cashier
+router.put("/:id/status", async (req, res) => {
+  try {
+    const id = Number(req.params.id);
+    const { status } = req.body;
+
+    if (status !== "active" && status !== "deactivated") {
+      return res.status(400).json({ message: "Invalid status." });
+    }
+
+    const cashier = await loadCashier(id);
+    if (!cashier) {
+      return res.status(403).json({ message: "Only cashier accounts can be managed here." });
+    }
+
+    await db.query("UPDATE users SET status = ? WHERE id = ?", [status, id]);
+
+    await logActivity(
+      req.user.id,
+      status === "deactivated" ? "USER_DEACTIVATED" : "USER_REACTIVATED",
+      `${cashier.full_name} (${cashier.email})`
+    );
+    res.json({
+      message:
+        status === "deactivated"
+          ? `${cashier.full_name} was deactivated and can no longer log in.`
+          : `${cashier.full_name} was reactivated.`
+    });
+  } catch (error) {
+    console.error("Error changing status:", error);
+    res.status(500).json({ message: "Failed to change the status" });
+  }
+});
+
+// DELETE: Remove a cashier who has no bookings or sales.
 // Their activity log entries stay, but are detached from the account.
 router.delete("/:id", async (req, res) => {
   const id = Number(req.params.id);
 
-  if (id === req.user.id) {
-    return res.status(400).json({ message: "You can't delete your own account." });
+  const cashier = await loadCashier(id);
+  if (!cashier) {
+    return res.status(403).json({ message: "Only cashier accounts can be managed here." });
   }
 
   const conn = await db.getConnection();
@@ -151,33 +217,22 @@ router.delete("/:id", async (req, res) => {
   try {
     await conn.beginTransaction();
 
-    const [rows] = await conn.query("SELECT full_name, email FROM users WHERE id = ?", [id]);
-    if (rows.length === 0) {
-      await conn.rollback();
-      return res.status(404).json({ message: "User not found." });
-    }
-
-    // Keep the log rows, but they no longer point to this account
     await conn.query("UPDATE activity_logs SET user_id = NULL WHERE user_id = ?", [id]);
     await conn.query("DELETE FROM users WHERE id = ?", [id]);
 
     await conn.commit();
-    await logActivity(
-      req.user.id,
-      "DELETE_USER",
-      `User #${id}: ${rows[0].full_name} (${rows[0].email})`
-    );
-    res.json({ message: "User deleted successfully" });
+    await logActivity(req.user.id, "DELETE_USER", `${cashier.full_name} (${cashier.email})`);
+    res.json({ message: "Cashier deleted successfully" });
   } catch (error) {
     await conn.rollback();
-    // A user with bookings or sales can't be deleted (the log change is undone too)
+    // A cashier with sales can't be deleted (the log change is undone too)
     if (error.code === "ER_ROW_IS_REFERENCED_2") {
       return res.status(400).json({
-        message: "This user already has bookings or sales, so they can't be deleted."
+        message: "This cashier already has bookings or sales, so deactivate the account instead."
       });
     }
-    console.error("Error deleting user:", error);
-    res.status(500).json({ message: "Failed to delete user" });
+    console.error("Error deleting cashier:", error);
+    res.status(500).json({ message: "Failed to delete the cashier" });
   } finally {
     conn.release();
   }

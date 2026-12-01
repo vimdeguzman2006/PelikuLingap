@@ -2,6 +2,7 @@ const express = require("express");
 const router = express.Router();
 const db = require("../config/db");
 const nextId = require("../utils/nextId");
+const logActivity = require("../utils/logActivity");
 const { requireLogin, requireRole } = require("../middleware/auth");
 
 const GENRES = [
@@ -34,6 +35,26 @@ function isValidFilm(body) {
     Number(duration_minutes) > 0 &&
     STATUSES.includes(status)
   );
+}
+
+// Lists what changed between the old and new film, for the activity log
+function describeChanges(before, after) {
+  const parts = [];
+  const fields = [
+    ["title", "title"],
+    ["genre", "genre"],
+    ["duration_minutes", "duration"],
+    ["rating", "rating"],
+    ["status", "status"]
+  ];
+  for (const [key, label] of fields) {
+    if (String(before[key]) !== String(after[key])) {
+      parts.push(`${label}: ${before[key]} to ${after[key]}`);
+    }
+  }
+  if ((before.synopsis || "") !== (after.synopsis || "")) parts.push("synopsis updated");
+  if ((before.poster_url || "") !== (after.poster_url || "")) parts.push("poster updated");
+  return parts;
 }
 
 // GET: Load films (optional ?search= &genre= &status=)
@@ -104,6 +125,12 @@ router.post("/", async (req, res) => {
       [id, title.trim(), genre, Number(duration_minutes), rating,
        synopsis || "", poster_url || "", status]
     );
+
+    await logActivity(
+      req.user.id,
+      "ADD_FILM",
+      `Film #${id}: ${title.trim()} (${genre}, ${rating}, ${Number(duration_minutes)} min, ${status})`
+    );
     res.status(201).json({ message: "Film saved successfully", id });
   } catch (error) {
     console.error("Error saving film:", error);
@@ -120,14 +147,16 @@ router.put("/:id", async (req, res) => {
     const { title, genre, duration_minutes, rating, synopsis, poster_url, status } = req.body;
     const filmId = Number(req.params.id);
 
-    // A film's duration is locked once it has showtimes
     const [current] = await db.query(
-      "SELECT duration_minutes FROM films WHERE id = ?",
+      `SELECT title, genre, duration_minutes, rating, status, synopsis, poster_url
+       FROM films WHERE id = ?`,
       [filmId]
     );
     if (current.length === 0) {
       return res.status(404).json({ message: "Film not found." });
     }
+
+    // A film's duration is locked once it has showtimes
     if (Number(duration_minutes) !== current[0].duration_minutes) {
       const [used] = await db.query(
         "SELECT COUNT(*) AS n FROM showtimes WHERE film_id = ?",
@@ -148,6 +177,24 @@ router.put("/:id", async (req, res) => {
       [title.trim(), genre, Number(duration_minutes), rating,
        synopsis || "", poster_url || "", status, filmId]
     );
+
+    const changes = describeChanges(current[0], {
+      title: title.trim(),
+      genre,
+      duration_minutes: Number(duration_minutes),
+      rating,
+      status,
+      synopsis: synopsis || "",
+      poster_url: poster_url || ""
+    });
+    if (changes.length > 0) {
+      await logActivity(
+        req.user.id,
+        "EDIT_FILM",
+        `Film #${filmId} ${current[0].title}. ${changes.join(", ")}`
+      );
+    }
+
     res.json({ message: "Film updated successfully" });
   } catch (error) {
     console.error("Error updating film:", error);
@@ -158,12 +205,16 @@ router.put("/:id", async (req, res) => {
 // DELETE: Remove a film
 router.delete("/:id", async (req, res) => {
   try {
-    const [result] = await db.query("DELETE FROM films WHERE id = ?", [
-      Number(req.params.id)
-    ]);
-    if (result.affectedRows === 0) {
+    const filmId = Number(req.params.id);
+
+    const [rows] = await db.query("SELECT title FROM films WHERE id = ?", [filmId]);
+    if (rows.length === 0) {
       return res.status(404).json({ message: "Film not found." });
     }
+
+    await db.query("DELETE FROM films WHERE id = ?", [filmId]);
+
+    await logActivity(req.user.id, "DELETE_FILM", `Film #${filmId}: ${rows[0].title}`);
     res.json({ message: "Film deleted successfully" });
   } catch (error) {
     // A film that already has showtimes can't be deleted

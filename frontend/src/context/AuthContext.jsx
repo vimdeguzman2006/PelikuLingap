@@ -23,8 +23,15 @@ export function AuthProvider({ children }) {
     setUser(null);
   }
 
+  // Updates the saved user, like after adding a birthdate
+  function updateUser(changes) {
+    const next = { ...user, ...changes };
+    localStorage.setItem("user", JSON.stringify(next));
+    setUser(next);
+  }
+
   return (
-    <AuthContext.Provider value={{ user, login, logout }}>
+    <AuthContext.Provider value={{ user, login, logout, updateUser }}>
       {children}
     </AuthContext.Provider>
   );

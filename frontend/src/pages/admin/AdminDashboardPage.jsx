@@ -6,6 +6,14 @@ import {
 import api from "../../services/api";
 import { formatDate, formatTime, formatPeso } from "../../utils/format";
 
+const PERIODS = [
+  { key: "7", label: "Last 7 days" },
+  { key: "30", label: "Last 30 days" },
+  { key: "90", label: "Last 90 days" },
+  { key: "365", label: "Last 365 days" },
+  { key: "all", label: "All time" }
+];
+
 const PIE_COLORS = ["#b91c1c", "#f59e0b"];
 
 const levelBadge = {
@@ -22,30 +30,56 @@ function shortDay(day) {
   });
 }
 
+// A chart point's label depends on how the chart is grouped
+function pointLabel(key, granularity) {
+  if (granularity === "month") {
+    return new Date(`${key}-01T00:00:00`).toLocaleDateString("en-PH", {
+      month: "short",
+      year: "numeric"
+    });
+  }
+  return shortDay(key);
+}
+
 export default function AdminDashboardPage() {
+  const [period, setPeriod] = useState("all");
   const [data, setData] = useState(null);
-  const [loading, setLoading] = useState(true);
+  const [updating, setUpdating] = useState(false);
   const [error, setError] = useState("");
 
   useEffect(() => {
+    let cancelled = false;
+
     async function loadDashboard() {
       try {
-        const response = await api.get("/reports/dashboard");
-        setData(response.data);
+        setUpdating(true);
+        setError("");
+        const response = await api.get("/reports/dashboard", { params: { period } });
+        if (!cancelled) setData(response.data);
       } catch (err) {
         console.error("Failed to load dashboard:", err);
-        setError("Unable to load the dashboard.");
+        if (!cancelled) setError("Unable to load the dashboard.");
       } finally {
-        setLoading(false);
+        if (!cancelled) setUpdating(false);
       }
     }
+
     loadDashboard();
-  }, []);
+    return () => {
+      cancelled = true;
+    };
+  }, [period]);
 
-  if (loading) return <p>Loading...</p>;
-  if (error) return <p className="text-red-600">{error}</p>;
+  if (!data) {
+    return error ? <p className="text-red-600">{error}</p> : <p>Loading...</p>;
+  }
 
-  const { cards, occupancy_today, today_showtimes, top_films, sales_by_day, recent_bookings, stock_alerts } = data;
+  const {
+    cards, occupancy_today, today_showtimes, top_films, revenue_by_film,
+    chart, recent_bookings, stock_alerts
+  } = data;
+
+  const periodLabel = PERIODS.find((p) => p.key === period).label.toLowerCase();
 
   const totalRevenue = cards.ticket_revenue + cards.concession_revenue;
   const revenueSplit = [
@@ -53,24 +87,51 @@ export default function AdminDashboardPage() {
     { name: "Snack bar", value: cards.concession_revenue }
   ];
 
-  const salesChartData = sales_by_day.map((d) => ({ ...d, label: shortDay(d.day) }));
+  const salesChartData = chart.points.map((p) => ({
+    ...p,
+    label: pointLabel(p.key, chart.granularity)
+  }));
   const filmChartData = top_films.map((f) => ({ ...f, tickets_sold: Number(f.tickets_sold) }));
 
   return (
     <div>
-      <h1 className="mb-6 text-3xl font-bold">Dashboard</h1>
+      <h1 className="mb-4 text-3xl font-bold">Dashboard</h1>
+
+      {/* Timeframe selector */}
+      <div className="mb-2 flex flex-wrap items-center gap-2">
+        {PERIODS.map((p) => (
+          <button
+            key={p.key}
+            type="button"
+            onClick={() => setPeriod(p.key)}
+            className={`rounded px-4 py-2 text-sm font-medium ${
+              period === p.key
+                ? "bg-red-700 text-white"
+                : "bg-white text-gray-700 shadow hover:bg-gray-100"
+            }`}
+          >
+            {p.label}
+          </button>
+        ))}
+        {updating && <span className="text-sm text-gray-500">Updating...</span>}
+      </div>
+      <p className="mb-6 text-xs text-gray-500">
+        Revenue is counted by the day it was booked or sold. Today's showtimes, the
+        latest bookings, and the stock alerts always show the current situation.
+      </p>
+      {error && <p className="mb-4 text-red-600">{error}</p>}
 
       {/* Cards */}
       <div className="mb-6 grid gap-4 md:grid-cols-2 lg:grid-cols-4">
         <div className="rounded-lg bg-white p-5 shadow">
-          <p className="text-sm text-gray-500">Total revenue</p>
+          <p className="text-sm text-gray-500">Total revenue ({periodLabel})</p>
           <p className="text-3xl font-bold">{formatPeso(totalRevenue)}</p>
           <p className="mt-1 text-xs text-gray-500">
             Tickets {formatPeso(cards.ticket_revenue)} • Snacks {formatPeso(cards.concession_revenue)}
           </p>
         </div>
         <div className="rounded-lg bg-white p-5 shadow">
-          <p className="text-sm text-gray-500">Tickets sold</p>
+          <p className="text-sm text-gray-500">Tickets sold ({periodLabel})</p>
           <p className="text-3xl font-bold">{cards.tickets_sold}</p>
           <p className="mt-1 text-xs text-gray-500">{cards.reservations} reservations</p>
         </div>
@@ -95,7 +156,14 @@ export default function AdminDashboardPage() {
       {/* Charts */}
       <div className="mb-6 grid gap-6 lg:grid-cols-2">
         <section className="rounded-lg bg-white p-5 shadow">
-          <h2 className="mb-4 text-lg font-bold">Sales, last 7 days</h2>
+          <h2 className="mb-1 text-lg font-bold">
+            Sales per {chart.granularity}, {periodLabel}
+          </h2>
+          {chart.granularity === "week" && (
+            <p className="mb-3 text-xs text-gray-500">
+              Each point is one week, labelled by its first day.
+            </p>
+          )}
           <div className="h-72">
             <ResponsiveContainer width="100%" height="100%">
               <LineChart data={salesChartData}>
@@ -104,17 +172,31 @@ export default function AdminDashboardPage() {
                 <YAxis />
                 <Tooltip formatter={(value) => formatPeso(value)} />
                 <Legend />
-                <Line type="monotone" dataKey="tickets" name="Tickets" stroke="#b91c1c" strokeWidth={2} />
-                <Line type="monotone" dataKey="concessions" name="Snack bar" stroke="#f59e0b" strokeWidth={2} />
+                <Line
+                  type="monotone"
+                  dataKey="tickets"
+                  name="Tickets"
+                  stroke="#b91c1c"
+                  strokeWidth={2}
+                  dot={{ r: 3 }}
+                />
+                <Line
+                  type="monotone"
+                  dataKey="concessions"
+                  name="Snack bar"
+                  stroke="#f59e0b"
+                  strokeWidth={2}
+                  dot={{ r: 3 }}
+                />
               </LineChart>
             </ResponsiveContainer>
           </div>
         </section>
 
         <section className="rounded-lg bg-white p-5 shadow">
-          <h2 className="mb-4 text-lg font-bold">Revenue split</h2>
+          <h2 className="mb-4 text-lg font-bold">Revenue split, {periodLabel}</h2>
           {totalRevenue === 0 ? (
-            <p className="text-gray-500">No sales yet.</p>
+            <p className="text-gray-500">No sales in this period.</p>
           ) : (
             <div className="h-72">
               <ResponsiveContainer width="100%" height="100%">
@@ -133,9 +215,9 @@ export default function AdminDashboardPage() {
         </section>
 
         <section className="rounded-lg bg-white p-5 shadow">
-          <h2 className="mb-4 text-lg font-bold">Top films by tickets sold</h2>
+          <h2 className="mb-4 text-lg font-bold">Top films by tickets sold, {periodLabel}</h2>
           {filmChartData.length === 0 ? (
-            <p className="text-gray-500">No showtimes yet.</p>
+            <p className="text-gray-500">No tickets sold in this period.</p>
           ) : (
             <div className="h-72">
               <ResponsiveContainer width="100%" height="100%">
@@ -185,13 +267,46 @@ export default function AdminDashboardPage() {
 
       {/* Tables */}
       <div className="grid gap-6 lg:grid-cols-2">
-        <section className="rounded-lg bg-white p-5 shadow">
-          <h2 className="mb-4 text-lg font-bold">Recent bookings</h2>
+        <section className="rounded-lg bg-white p-5 shadow lg:col-span-2">
+          <h2 className="mb-4 text-lg font-bold">Revenue by film, {periodLabel}</h2>
           <div className="overflow-x-auto">
             <table className="w-full text-left text-sm">
               <thead className="bg-neutral-950 text-amber-400">
                 <tr>
-                  <th className="p-3">#</th>
+                  <th className="p-3">Film</th>
+                  <th className="p-3">Genre</th>
+                  <th className="p-3">Tickets sold</th>
+                  <th className="p-3">Revenue</th>
+                </tr>
+              </thead>
+              <tbody>
+                {revenue_by_film.length === 0 && (
+                  <tr>
+                    <td colSpan="4" className="p-4 text-center text-gray-500">
+                      No ticket sales in this period.
+                    </td>
+                  </tr>
+                )}
+                {revenue_by_film.map((f) => (
+                  <tr key={f.id} className="border-t">
+                    <td className="p-3 font-medium">{f.title}</td>
+                    <td className="p-3">{f.genre}</td>
+                    <td className="p-3">{f.tickets_sold}</td>
+                    <td className="p-3">{formatPeso(f.revenue)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        <section className="rounded-lg bg-white p-5 shadow">
+          <h2 className="mb-4 text-lg font-bold">Latest bookings</h2>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-sm">
+              <thead className="bg-neutral-950 text-amber-400">
+                <tr>
+                  <th className="p-3">Reference</th>
                   <th className="p-3">Customer</th>
                   <th className="p-3">Film</th>
                   <th className="p-3">Channel</th>
@@ -209,7 +324,9 @@ export default function AdminDashboardPage() {
                 )}
                 {recent_bookings.map((r) => (
                   <tr key={r.id} className="border-t">
-                    <td className="p-3">{r.id}</td>
+                    <td className="p-3 whitespace-nowrap font-mono text-xs">
+                      {r.reference_code || `#${r.id}`}
+                    </td>
                     <td className="p-3">{r.customer_name}</td>
                     <td className="p-3">{r.title}</td>
                     <td className="p-3">{r.channel}</td>

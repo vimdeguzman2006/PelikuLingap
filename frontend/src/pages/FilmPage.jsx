@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import api from "../services/api";
 import { useAuth } from "../context/AuthContext";
+import { canWatch, RATING_MIN_AGE } from "../utils/rules";
 import { formatDate, formatTime, formatPeso, todayString } from "../utils/format";
 
 export default function FilmPage() {
@@ -46,6 +47,7 @@ export default function FilmPage() {
 
   // Customers book. Guests are sent to login. Admin and cashier can only look.
   const canBook = !user || user.role === "customer";
+  const minAge = RATING_MIN_AGE[film.rating] ?? 0;
 
   return (
     <main className="mx-auto max-w-5xl p-6">
@@ -77,6 +79,13 @@ export default function FilmPage() {
       <section className="mt-6 rounded-lg bg-white p-6 shadow">
         <h2 className="mb-4 text-xl font-bold">Showtimes</h2>
 
+        {user?.role === "customer" && minAge > 0 && (
+          <p className="mb-4 text-sm text-amber-700">
+            This film is rated {film.rating}. You must be {minAge} or older on the show
+            date to book it. Valid ID is checked at the cinema entrance.
+          </p>
+        )}
+
         {dates.length === 0 && <p className="text-gray-500">No showtimes yet.</p>}
 
         {!canBook && (
@@ -94,7 +103,7 @@ export default function FilmPage() {
                 .filter((s) => s.show_date === date)
                 .map((s) => {
                   const seatsLeft = s.capacity - s.seats_taken;
-                  const boxClass = "rounded border p-3 text-center text-sm";
+                  const boxClass = "min-w-[110px] rounded border p-3 text-center text-sm";
 
                   if (seatsLeft === 0) {
                     return (
@@ -106,11 +115,33 @@ export default function FilmPage() {
                     );
                   }
 
+                  if (user?.role === "customer" && !canWatch(film.rating, user.birth_date, s.show_date)) {
+                    return (
+                      <div key={s.id} className={`${boxClass} bg-gray-100 text-gray-400`}>
+                        <p className="font-semibold">{formatTime(s.show_time)}</p>
+                        <p>{s.hall_name}</p>
+                        <p className="text-xs">Ages {minAge}+ only</p>
+                      </div>
+                    );
+                  }
+
                   const content = (
                     <>
+                      {s.promo_label && (
+                        <p className="mb-1 rounded bg-amber-100 px-1 text-xs font-medium text-amber-800">
+                          {s.promo_label}
+                        </p>
+                      )}
                       <p className="font-semibold">{formatTime(s.show_time)}</p>
                       <p>{s.hall_name}</p>
-                      <p>{formatPeso(s.price)}</p>
+                      <p>
+                        {s.regular_price && (
+                          <span className="mr-1 text-xs text-gray-400 line-through">
+                            {formatPeso(s.regular_price)}
+                          </span>
+                        )}
+                        {formatPeso(s.price)}
+                      </p>
                       <p className="text-xs text-gray-500">{seatsLeft} seats left</p>
                     </>
                   );
