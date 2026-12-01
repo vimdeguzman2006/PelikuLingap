@@ -7,5 +7,5 @@ Node.js, MySQL with MySQL Workbench, and Git.
 
 ## 1. Get the project
 ```bash
-git clone [https://github.com/vimdeguzman2006/PelikuLingap.git](https://github.com/vimdeguzman2006/PelikuLingap.git)
+git clone https://github.com/vimdeguzman2006/PelikuLingap.git
 cd PelikuLingap
